@@ -1412,8 +1412,13 @@ server.listen(PORT, async () => {
   probeUrl.searchParams.set('instrument_key', 'NSE_INDEX|Nifty 50');
   console.log('[upstox] expiry URL constructed:', probeUrl.toString());
   try { await restoreEvidenceArchive(); }
-  catch (_) {
-    console.error('[evidence] durable restore failed; startup will retry');
+  catch (err) {
+    // Log only a safe diagnostic (error name + code, or a fixed-vocabulary message); never the
+    // connection string, host or payload contents.
+    const code = /^[A-Za-z0-9_]{1,40}$/.test(String(err && err.code || '')) ? err.code : 'NONE';
+    const name = /^[A-Za-z0-9_]{1,40}$/.test(String(err && err.name || '')) ? err.name : 'Error';
+    const known = /^[A-Z_0-9]+$/.test(String(err && err.message || '')) ? err.message : null;
+    console.error('[evidence] durable restore failed; startup will retry', JSON.stringify({ name, code, ...(known ? { message: known } : {}) }));
     setTimeout(()=>process.exit(1),1000);
     return;
   }
