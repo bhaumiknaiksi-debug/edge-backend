@@ -153,12 +153,12 @@ function control(s,operation,requestId,now){
   assertState(s);
   if(!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId||''))throw Error('INVALID_REQUEST_ID');
   if(s.commands[requestId]){if(s.commands[requestId]!==operation)throw Error('REQUEST_ID_REUSED');return;}
-  if(operation==='STOP') {s.killed=true;s.armed=false;for(const t of Object.values(s.trades))if(!t.closedAt)t.exitReason='KILL_SWITCH';}
+  if(operation==='STOP') {s.killed=true;s.armed=false;s.ownerStopped=true;for(const t of Object.values(s.trades))if(!t.closedAt)t.exitReason='KILL_SWITCH';}
   else if(operation==='ARM') {
     if(Object.keys(s.commands).length>=1000)throw Error('COMMAND_LIMIT');
     if(!s.reconciledAt||now-s.reconciledAt>10000||s.reconciledAt>now)throw Error('FRESH_RECONCILIATION_REQUIRED');
     if(Object.values(s.orders).some(o=>working(o))||Object.values(s.trades).some(t=>!t.closedAt))throw Error('FLAT_ACCOUNT_REQUIRED');
-    s.killed=false;s.haltReason=null;s.armed=true;s.armedDay=day(now);
+    s.killed=false;s.haltReason=null;s.armed=true;s.armedDay=day(now);s.ownerStopped=false;
   } else if(operation==='ACK_HALT'){
     if(s.broker!=='PAPER'||s.armed||!s.killed||s.haltReason!=='SANDBOX_SERVICE_UNAVAILABLE')throw Error('HALT_ACK_NOT_ALLOWED');
     if(!s.reconciledAt||now-s.reconciledAt>10000||s.reconciledAt>now)throw Error('FRESH_RECONCILIATION_REQUIRED');
@@ -167,6 +167,22 @@ function control(s,operation,requestId,now){
     s.haltReason=null; // acknowledge old generic halt without arming or clearing any risk lock
   } else throw Error('INVALID_CONTROL');
   if(Object.keys(s.commands).length<1000)s.commands[requestId]=operation;
+}
+const inSession=now=>{const weekday=new Date(now+19800000).getUTCDay();return weekday!==0&&weekday!==6&&minutes(now)>=555&&minutes(now)<930;};
+// Paper only: re-arms after a restart or a new day, so the owner does not have to. It never overrides STOP, never
+// clears a halt, and needs the same fresh reconciliation and flat book as a manual ARM. Daily locks are untouched.
+function autoArm(s,now){
+  assertState(s);
+  if(s.broker!=='PAPER')return 'PAPER_ONLY';
+  if(s.ownerStopped)return 'STOPPED_BY_OWNER';
+  if(s.haltReason)return 'HALTED';
+  if(s.armed&&!s.killed&&s.armedDay===day(now))return 'ARMED';
+  const weekday=new Date(now+19800000).getUTCDay();
+  if(weekday===0||weekday===6||minutes(now)<555||minutes(now)>=900)return 'OUTSIDE_SESSION';
+  if(!s.reconciledAt||now-s.reconciledAt>10000||s.reconciledAt>now)return 'RECONCILIATION_STALE';
+  if(Object.values(s.orders).some(working)||Object.values(s.trades).some(t=>!t.closedAt))return 'NOT_FLAT';
+  s.killed=false;s.armed=true;s.armedDay=day(now);
+  return 'AUTO_ARMED';
 }
 function recover(s,bootId){
   assertState(s);if(s.bootId===bootId)return;
@@ -410,4 +426,4 @@ function claimEmergencyCancel(s,now){
   }
   return null;
 }
-module.exports={recordOnly,limitPnl,limitSummary,initialState,assertState,control,configurePolicy,resolveTrade,requestModelExit,archiveClosed,losingStreak,selectCandidate,expiryBucket,recover,planEntry,reconcile,manage,claim,finish,claimEmergencyCancel,adoptBroker,quantities,terminal,halt,day};
+module.exports={autoArm,inSession,recordOnly,limitPnl,limitSummary,initialState,assertState,control,configurePolicy,resolveTrade,requestModelExit,archiveClosed,losingStreak,selectCandidate,expiryBucket,recover,planEntry,reconcile,manage,claim,finish,claimEmergencyCancel,adoptBroker,quantities,terminal,halt,day};

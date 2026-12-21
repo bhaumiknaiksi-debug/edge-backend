@@ -24,13 +24,13 @@ assert.equal(resolveUrl({}),null);
   let t=at('2026-10-28T10:00:00+05:30');const calls=[];
   const k=createKeepAlive({env:{RENDER_EXTERNAL_URL:'https://edge-backend-r1ng.onrender.com'},now:()=>t,
     request:async(url,options)=>{calls.push({url,options});return new Response('{}',{status:200});}});
-  assert.equal(k.status().mode,'weekdays');assert.equal(k.status().configured,true);
+  assert.equal(k.status().mode,'always');assert.equal(k.status().configured,true);
   const first=await k.check();assert.equal(first.lastStatus,200);assert.ok(first.lastSuccessAt);
   assert.equal(calls[0].url,'https://edge-backend-r1ng.onrender.com/api/v1/market/status');
   assert.equal(calls[0].options.method,'GET');assert.equal(calls[0].options.redirect,'error');
   t+=60000;assert.equal(await k.check(),null,'no request before the interval');assert.equal(calls.length,1);
   t+=INTERVAL_MS;await k.check();assert.equal(calls.length,2,'one request per interval');
-  t=at('2026-10-31T10:00:00+05:30');assert.equal(await k.check(),null,'weekend: let it sleep in weekdays mode');assert.equal(calls.length,2);
+  t=at('2026-10-31T10:00:00+05:30');await k.check();assert.equal(calls.length,3,'default stays awake at weekends too');
 
   // failures are recorded, never thrown
   let mode=429;t=at('2026-11-02T10:00:00+05:30');
@@ -46,7 +46,7 @@ assert.equal(resolveUrl({}),null);
   const local=createKeepAlive({env:{},now:()=>t,request:req});
   assert.equal(local.status().reason,'PUBLIC_URL_UNAVAILABLE');assert.equal(await local.check(),null);
   const unknown=createKeepAlive({env:{RENDER_EXTERNAL_URL:'https://e.onrender.com',EDGE_KEEPALIVE:'sometimes'},now:()=>t,request:req});
-  assert.equal(unknown.status().mode,'weekdays','unknown mode falls back to the default');
+  assert.equal(unknown.status().mode,'always','unknown mode falls back to the default');
   assert.equal(none,0);
   console.log('keepAlive PASS: IST windows, own https URL only, one GET per interval, weekend sleep, failures recorded, off/unconfigured inert');
 })().catch(e=>{console.error(e);process.exitCode=1;});

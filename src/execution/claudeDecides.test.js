@@ -98,7 +98,7 @@ const plan=(s,r)=>E.planEntry(s,r,quote(),meta(),BASE);
     async placeOrder(o){rows.push({order_id:'broker-'+(rows.length+1),tag:o.tag,instrument_token:o.instrumentKey,quantity:o.quantity,price:o.price,trigger_price:o.trigger,
       transaction_type:o.side,product:'I',order_type:o.orderType,status:o.orderType==='SL'?'trigger pending':'open',filled_quantity:0,average_price:0});return {state:'ACKNOWLEDGED',orderId:'broker-'+rows.length};},
     async cancel(id){rows.find(o=>o.order_id===id).status='cancelled';return {state:'ACKNOWLEDGED',orderId:id};}};
-  const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},
+  const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},
     getContext:()=>({analysis:{...ctx,timestamp:new Date(now).toISOString()}}),
     dependencies:{store,broker,advisor:fakeAdvisor,now:()=>now,bootId:'one',catalog:{async get(k){return k===KEY?meta():null;},status:()=>({ready:true})},
       quotes:{async get(keys){return Object.fromEntries(keys.map(k=>[k,{...quote(now),instrumentKey:k}]));}}}});
@@ -131,7 +131,7 @@ const plan=(s,r)=>E.planEntry(s,r,quote(),meta(),BASE);
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 
   // without an API key the mode is inert and never calls anything
-  const keyless=createSandboxService({ownerToken:'o',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},getContext:()=>({analysis:ctx}),
+  const keyless=createSandboxService({ownerToken:'o',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},getContext:()=>({analysis:ctx}),
     dependencies:{store:memoryStore(),broker,now:()=>now,catalog:{async get(){return null;},status:()=>({})},quotes:{async get(){return {};}}}});
   assert.equal(keyless.status().advisorConfigured,false);assert.equal(await keyless.advise(),null);
   console.log('Claude decision mode PASS: request format, strict answers, refusal/HTTP/garbage handling, daily call cap, code-enforced gates, once-per-candle cadence, model exit through broker stop cancel, and results by source and expiry bucket');

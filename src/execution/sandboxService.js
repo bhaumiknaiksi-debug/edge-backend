@@ -20,6 +20,9 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   const autopilotEnabled=env.EDGE_AUTOPILOT_PAPER_ENABLED==='true';
   const exitPolicy=env.EDGE_AUTOPILOT_EXIT_POLICY||exitIq.BASELINE;
   const exitPolicyValid=exitIq.POLICIES.includes(exitPolicy);
+  // On unless switched off. engine.autoArm itself refuses every broker except PAPER.
+  const autoArmEnabled=env.EDGE_AUTO_ARM!=='false';
+  let autoArmState=autoArmEnabled?null:'DISABLED';
   const tokenValid=t=>typeof t==='string'&&!!t.trim()&&!/[\r\n]/.test(t);
   // PAPER (default): EDGE fills its own orders against live quotes. UPSTOX_SANDBOX only simulates order responses
   // and never fills, so it is kept only as an explicit opt-in for testing the order API itself.
@@ -47,7 +50,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   // (reconciliation goes stale) and reads are retried for READ_GRACE_MS before halting. Auth failures and any
   // failure while exposed still halt at once.
   const readGraceMs=Number.isFinite(dependencies.readGraceMs)?dependencies.readGraceMs:60000;
-  // While disarmed and flat, broker reads run every idleTickMs instead of every tick; still inside the 10s
+  // While flat and either disarmed or outside the session, broker reads run every idleTickMs instead of every tick; still inside the 10s
   // reconciliation freshness that ARM requires.
   const idleTickMs=Number.isFinite(dependencies.idleTickMs)?dependencies.idleTickMs:5000;
   // The sandbox positions endpoint answers 404; after one, it is only re-probed every positionsRetryMs.
@@ -72,7 +75,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   const flat=s=>!Object.values(s.orders||{}).some(o=>!engine.terminal(o))&&!Object.values(s.trades||{}).some(t=>!t.closedAt);
   const publicStatus=()=>({version:'EDGE_SANDBOX_EXECUTION_V1',enabled,mode:'SANDBOX',broker:brokerKind,fillModel:brokerKind==='PAPER'?FILL_MODEL:'UPSTOX_SANDBOX_SIMULATED_RESPONSES',liveOrdersSupported:false,
     liveDecisionImpact:false,configured:!reason,reason:lastError,lastTickAt,lastEntryResult,brokerReads,positionBasis,tickCount,lastTickStartedAt,lastErrorAt,
-    readFailingSince:iso(readFailingSince),lastReadFailure,lastFailureDiagnostic,readGraceSeconds:readGraceMs/1000,advisorConfigured:!!advisor,monthlyGuardianEnabled:monthlyEnabled,autopilotConfigured,autopilotExitPolicy:exitPolicyValid?exitPolicy:null});
+    readFailingSince:iso(readFailingSince),lastReadFailure,lastFailureDiagnostic,readGraceSeconds:readGraceMs/1000,advisorConfigured:!!advisor,monthlyGuardianEnabled:monthlyEnabled,autopilotConfigured,autopilotExitPolicy:exitPolicyValid?exitPolicy:null,autoArm:autoArmState});
   const clean=e=>/^[A-Z_]{3,80}$/.test(e?.message||'')?e.message:'SANDBOX_SERVICE_UNAVAILABLE';
   const human=x=>String(x||'').toLowerCase().replaceAll('_',' ');
   const send=(key,text)=>{try{notify(key,text);}catch(_){}};
@@ -119,7 +122,8 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
     try{
       if(idleTickMs>0&&lastCompletedAt!==null&&now()-lastCompletedAt<idleTickMs){
         const idle=await store.read().catch(()=>null);
-        if(idle&&!idle.armed&&flat(idle))return publicStatus();
+        // Auto-arm leaves the book armed overnight and at weekends, so outside the session it idles too.
+        if(idle&&(!idle.armed||!engine.inSession(now()))&&flat(idle))return publicStatus();
       }
       stage='ACQUIRE_LEASE';
       const time=now();
@@ -167,6 +171,8 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
         engine.archiveClosed(s,now());
         if(s.policy.entryMode==='CLAUDE_DECIDES_V1'&&advice?.action==='EXIT'&&advice.tradeId&&adviceFresh(now()))engine.requestModelExit(s,advice.tradeId,now());
         engine.manage(s,view.quotes||{},now());
+        if(autoArmEnabled)autoArmState=s.policy.entryMode==='AUTOPILOT_PAPER_V1'&&!autopilotConfigured?'AUTOPILOT_CONFIGURATION_REQUIRED':
+          monthlyEnabled&&!guardian?.ok?'GUARDIAN_NOT_OK':engine.autoArm(s,now());
         const planKey=engine.selectCandidate(s.policy,view.analysis,now()).leg?.instrumentKey||view.analysis?.decision?.tradeLegs?.buyLeg?.instrumentKey;
         const previousEntryResult=lastEntryResult;
         lastEntryResult=engine.planEntry(s,view.analysis,view.quotes?.[planKey],meta,now(),guardian,exitPolicy);
@@ -176,6 +182,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
       },{guardianSnapshot:monthlyEnabled});
       stage='STATE_NOTIFICATION';
       positionBasis=prepared.state.positionBasis;watch(prepared.state);
+      if(autoArmState==='AUTO_ARMED')send('AUTO_ARM:'+engine.day(now()),'EDGE paper trading auto-armed. Tap Stop on the control page to keep it off.');
       const action=prepared.result;
       if(action){
         if(action.action==='PLACE'&&action.order.kind==='ENTRY'){

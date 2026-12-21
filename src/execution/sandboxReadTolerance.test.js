@@ -20,7 +20,7 @@ function setup(extra={}){
   async placeOrder(o){calls.place++;const id='b'+(rows.length+1);rows.push({order_id:id,tag:o.tag,instrument_token:o.instrumentKey,quantity:o.quantity,price:o.price,
    trigger_price:o.trigger,transaction_type:o.side,product:'I',order_type:o.orderType,status:'open',filled_quantity:0,average_price:0});return {state:'ACKNOWLEDGED',orderId:id};},
   async cancel(id){calls.cancel++;rows.find(o=>o.order_id===id).status='cancelled';return {state:'ACKNOWLEDGED',orderId:id};}};
- const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},getContext:()=>({analysis:result()}),
+ const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},getContext:()=>({analysis:result()}),
   dependencies:{store,broker,now:()=>now,bootId:'one',
    catalog:{async get(){return {instrumentKey:'NSE_FO|12345',underlying:'NIFTY',optionType:'CE',strike:23000,expiry:'2026-11-03',session:'2026-10-29',lotSize:65,tickSizeRupees:0.05};},status:()=>({ready:true})},
    quotes:{async get(keys){return Object.fromEntries(keys.map(k=>[k,{instrumentKey:k,bid:99.95,ask:100,receivedAt:now}]));}},...extra}});
