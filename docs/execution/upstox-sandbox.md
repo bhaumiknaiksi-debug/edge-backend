@@ -83,7 +83,7 @@ Every sandbox trade records `expiryBucket` (`EXPIRY_DAY`, `DAY_BEFORE_EXPIRY`, `
 5. Cancel an active protective stop and wait for broker terminal status before submitting a new SELL exit. If the stop fills while cancellation is pending, reconcile its fill and sell only the remaining net quantity, preventing duplicate exits/short positions.
 6. Retry an exit only after its prior order is terminal, using a new intent. At most three exit orders are created. Failure to flatten remains visible; no successful exit is invented. Cancellation retries are bounded and use subsequent broker status, not blind resubmission of entry orders.
 
-A DB worker lease prevents simultaneous instances from claiming the same orders. No DB transaction is held during HTTP calls. Request timeouts and ambiguous API/DB ACKs never cause blind order resubmission. Restart disarms entries, preserves orders, and reconciles ambiguous sends by deterministic tag. Unresolved or foreign orders/positions block entries. Since broker order books roll over, an unknown prior-day order can remain blocked pending manual reconciliation. A restarted worker requests closure of carried sandbox exposure instead of silently resuming entries.
+A DB worker lease prevents simultaneous instances from claiming the same orders. No DB transaction is held during HTTP calls. Request timeouts and ambiguous API/DB ACKs never cause blind order resubmission. Restart disarms entries (paper fills then auto-arm, see below), preserves orders, and reconciles ambiguous sends by deterministic tag. Unresolved or foreign orders/positions block entries. Since broker order books roll over, an unknown prior-day order can remain blocked pending manual reconciliation. A restarted worker requests closure of carried sandbox exposure instead of silently resuming entries.
 
 STOP immediately persists killed/disarmed state and requests cancellation/closure. A request already in flight can still be accepted; subsequent reconciliation handles it. During quote outages the worker retains an existing protective stop, can cancel a known unfilled entry, and does not invent an exit price. During broker-read outages it may best-effort cancel a known entry; it cannot establish fills/flatness or submit another SELL until reconciled. Host sleep and network loss still prevent timely software-managed exits. Broker-held stops persist independently, but are not a replacement for reliable hosting.
 
@@ -112,3 +112,7 @@ Official references checked:
 - https://upstox.com/developer/api-documentation/get-positions/
 - https://upstox.com/developer/api-documentation/get-full-market-quote/
 - https://upstox.com/developer/api-documentation/instruments/
+
+## Paper auto-arm
+
+With the PAPER broker the worker arms itself on weekdays from 09:15 to 15:00 IST, including after a restart or deploy, once the book is flat and freshly reconciled. It never arms after STOP (until the owner taps Arm), never clears a halt, keeps every daily lock and loss limit, and in AUTOPILOT or monthly-guardian setups requires the same checks as a manual ARM. Other brokers are never auto-armed. `EDGE_AUTO_ARM=false` turns it off. NSE holidays are not special-cased; entries still require the market phase to be OPEN.

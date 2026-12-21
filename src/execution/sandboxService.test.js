@@ -21,18 +21,18 @@ function setup(shared){
   async cancel(id){calls.push('cancel');rows.find(o=>o.order_id===id).status='cancelled';return {state:'ACKNOWLEDGED',orderId:id};}
  };
  const dependencies={store,broker,now:()=>now,bootId:'one',idleTickMs:0,catalog:{async get(){return {instrumentKey:'NSE_FO|12345',underlying:'NIFTY',optionType:'CE',strike:23000,expiry:'2026-11-03',session:'2026-10-28',lotSize:65,tickSizeRupees:0.05};},status:()=>({ready:true})},quotes:{async get(keys){calls.push('quotes:'+keys.join(','));return keys.includes(quote.instrumentKey)?{[quote.instrumentKey]:{...quote,receivedAt:now}}:{};}}};
- const service=createSandboxService({ownerToken:OWNER,getContext:()=>({analysis:result}),env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies});
+ const service=createSandboxService({ownerToken:OWNER,getContext:()=>({analysis:result}),env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies});
  return {service,store,rows,calls,result,dependencies,advance(n=1000){now+=n;},setQuote(q){quote={...quote,...q};},loseNextAck(){loseAck=true;},time:()=>now};
 }
 (async()=>{
  const disabled=createSandboxService({env:{UPSTOX_ACCESS_TOKEN:'not-a-sandbox-token'},getContext:()=>{throw Error('must not run');}});
  await disabled.tick();assert.equal(disabled.status().reason,'DISABLED');
- const missing=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_SANDBOX_BROKER:'UPSTOX_SANDBOX',UPSTOX_ACCESS_TOKEN:'data-token'}});
+ const missing=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',EDGE_SANDBOX_BROKER:'UPSTOX_SANDBOX',UPSTOX_ACCESS_TOKEN:'data-token'}});
  assert.equal(missing.status().reason,'SANDBOX_TOKEN_REQUIRED','market data credentials never authorize sandbox orders');
- const paper=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',UPSTOX_ACCESS_TOKEN:'data-token'}});
+ const paper=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',UPSTOX_ACCESS_TOKEN:'data-token'}});
  assert.equal(paper.status().reason,null,'the default paper broker needs no Upstox sandbox token');
  assert.equal(paper.status().broker,'PAPER');assert.equal(paper.status().fillModel,'PAPER_LIVE_QUOTES_V1');
- const malformed=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_SANDBOX_BROKER:'UPSTOX_SANDBOX',EDGE_UPSTOX_SANDBOX_TOKEN:'bad\ntoken',UPSTOX_ACCESS_TOKEN:'data-token'}});
+ const malformed=createSandboxService({pool:{},ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',EDGE_SANDBOX_BROKER:'UPSTOX_SANDBOX',EDGE_UPSTOX_SANDBOX_TOKEN:'bad\ntoken',UPSTOX_ACCESS_TOKEN:'data-token'}});
  assert.equal(malformed.status().reason,'SANDBOX_TOKEN_REQUIRED','bad optional config must not crash the main backend');
  const f=setup(),app=express();app.use(express.json());f.service.routes(app);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  const url='http://127.0.0.1:'+server.address().port+'/api/v1/execution/sandbox';
@@ -49,7 +49,7 @@ function setup(shared){
   await f.service.tick();assert.equal((await post('arm','arm-request-00001')).status,200);
   const whileArmed=await fetch(url+'/policy',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+OWNER},body:JSON.stringify({requestId:'policy-http-request-2',confirmSandbox:true,dailyGoal:1000,dailyLoss:500})});assert.equal(whileArmed.status,409);
   await f.service.tick();assert.equal(f.rows.length,1);assert.equal(f.calls.filter(x=>x.startsWith('place')).length,1);
-  const peer=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies:{...f.dependencies,bootId:'peer'},getContext:()=>({analysis:f.result})});
+  const peer=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies:{...f.dependencies,bootId:'peer'},getContext:()=>({analysis:f.result})});
   await peer.tick();assert.equal(peer.status().reason,'ANOTHER_WORKER_ACTIVE');assert.equal(f.rows.length,1);
   Object.assign(f.rows[0],{filled_quantity:20,average_price:100});f.advance();await f.service.tick();assert.equal(f.rows[0].status,'cancelled');
   f.advance();await f.service.tick();assert.equal(f.rows.length,2);assert.equal(f.rows[1].order_type,'SL');assert.equal(f.rows[1].quantity,20);
@@ -61,7 +61,7 @@ function setup(shared){
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
  // Unexpected tick errors must retain the halt behavior while exposing only safe diagnostic metadata.
  const diagnostic=setup();let failContext=false;
- const service=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies:diagnostic.dependencies,getContext:()=>{
+ const service=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies:diagnostic.dependencies,getContext:()=>{
   if(failContext){const e=new TypeError('private-token do-not-log');e.code='ETIMEDOUT';throw e;}
   return {analysis:diagnostic.result};
  }});
@@ -100,7 +100,7 @@ function setup(shared){
  assert.equal(lost.rows.length,1);assert.equal(lost.service.status().reason,'STORE_WRITE_FAILED');
  lost.advance();await lost.service.tick();assert.equal(lost.rows.length,1,'lost persistence ACK must not place a duplicate');
  lost.advance(31000);
- const restarted=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies:{...lost.dependencies,bootId:'restarted'},getContext:()=>({analysis:lost.result})});
+ const restarted=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies:{...lost.dependencies,bootId:'restarted'},getContext:()=>({analysis:lost.result})});
  await restarted.tick();assert.equal(lost.rows.length,1);assert.equal(lost.rows[0].status,'cancelled');
  const state=await lost.store.read();assert.equal(state.armed,false);assert.equal(state.killed,true);
  // Opt-in monthly guard cannot arm after a proved realized breach; an explicitly stopped
@@ -111,7 +111,7 @@ function setup(shared){
  await lock.store.mutate(s=>{s.archivedTrades=1;s.archivedPnl=-7000;});
  const mutate=lock.store.mutate.bind(lock.store);
  lock.store.mutate=(fn,opts={})=>mutate(s=>fn(s,opts.guardianSnapshot?structuredClone(history):undefined));
- const guardService=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_MONTHLY_GUARDIAN_ENABLED:'true'},dependencies:lock.dependencies,getContext:()=>({analysis:lock.result})});
+ const guardService=createSandboxService({ownerToken:OWNER,env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',EDGE_MONTHLY_GUARDIAN_ENABLED:'true'},dependencies:lock.dependencies,getContext:()=>({analysis:lock.result})});
  await guardService.tick();
  const locked=await lock.store.read();assert.equal(locked.monthlyGuardian.locked,true);assert.equal(locked.armed,false);assert.equal(locked.killed,true);assert.equal(lock.rows.length,0);
  const guardedApp=express();guardedApp.use(express.json());guardService.routes(guardedApp);

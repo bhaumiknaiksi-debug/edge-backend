@@ -143,7 +143,7 @@ assert.equal(E.planEntry(armed(),analysis({spot:23040}),quote(),meta(),BASE),'RI
   const dependencies={store,broker,now:()=>now,bootId:'one',
     catalog:{async get(key){asked.push('meta:'+key);return key===KEY?meta():null;},status:()=>({ready:true,error:null})},
     quotes:{async get(keys){asked.push('quote:'+keys.join(','));return Object.fromEntries(keys.map(k=>[k,quote(k,now)]));}}};
-  const service=createSandboxService({ownerToken:'owner-token-test',getContext:()=>({analysis:{...context,timestamp:new Date(now).toISOString()}}),env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies});
+  const service=createSandboxService({ownerToken:'owner-token-test',getContext:()=>({analysis:{...context,timestamp:new Date(now).toISOString()}}),env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies});
   await store.mutate(s=>E.configurePolicy(s,{requestId:'policy-service-00001',dailyGoal:1000,dailyLoss:500,perTradeRisk:500,entryMode:'OPENING_RANGE_SHADOW_V1'},now));
   await service.tick();await store.mutate(s=>E.control(s,'ARM','arm-service-0000001',now));
   now+=1000;await service.tick();

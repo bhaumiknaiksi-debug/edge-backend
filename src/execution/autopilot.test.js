@@ -40,7 +40,7 @@ assert.equal(pick(changed).reason,'AUTOPILOT_NO_MATCHING_FRESH_CARD');
  const store=memoryStore(s),mutate=store.mutate.bind(store);
  store.mutate=(f,opts={})=>mutate(state=>f(state,opts.guardianSnapshot?[]:undefined));
  const catalog={get:async key=>key===KEY?{instrumentKey:KEY,underlying:'NIFTY',optionType:'CE',strike:25000,expiry:DAY,session:DAY,lotSize:65,tickSizeRupees:.05}:null,status:()=>({ready:true})};
- const env={EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_MONTHLY_GUARDIAN_ENABLED:'true',EDGE_AUTOPILOT_PAPER_ENABLED:'true',EDGE_TIMING_LAB_ENABLED:'true',EDGE_IMPULSE_REAPER_ENABLED:'true'};
+ const env={EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',EDGE_MONTHLY_GUARDIAN_ENABLED:'true',EDGE_AUTOPILOT_PAPER_ENABLED:'true',EDGE_TIMING_LAB_ENABLED:'true',EDGE_IMPULSE_REAPER_ENABLED:'true'};
  const service=createSandboxService({ownerToken:'owner-test',env,getContext:()=>({analysis:analysis(now),autopilotBatch:batch}),dependencies:{store,broker,quotes,catalog,now:()=>now,bootId:'auto-test',idleTickMs:0}});
  await service.tick();assert.equal(service.status().autopilotConfigured,true);
  assert.equal(book.peek().orders.length,0,'no auto-arm');

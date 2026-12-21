@@ -101,7 +101,7 @@ const order=(o={})=>({instrumentKey:KEY,quantity:65,price:100,side:'BUY',tag:'ed
   const catalog={async get(){return {instrumentKey:KEY,underlying:'NIFTY',optionType:'CE',strike:23000,expiry:'2026-11-03',session:'2026-10-30',lotSize:65,tickSizeRupees:0.05};},status:()=>({ready:true})};
   const r=rig(),store=memoryStore(),alerts=[];
   const service=createSandboxService({ownerToken:'owner-token-for-paper-test',getContext:()=>({analysis:result()}),notify:(k,t)=>alerts.push(t),
-    env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies:{store,broker:r.broker,quotes:r.quotes,catalog,now:r.time,bootId:'paper-boot',idleTickMs:0}});
+    env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies:{store,broker:r.broker,quotes:r.quotes,catalog,now:r.time,bootId:'paper-boot',idleTickMs:0}});
   await service.tick();assert.equal(service.status().reason,null);
   await store.mutate(s=>control(s,'ARM','paper-arm-request-01',r.time()));
   await service.tick();
@@ -132,7 +132,7 @@ const order=(o={})=>({instrumentKey:KEY,quantity:65,price:100,side:'BUY',tag:'ed
     seed.haltReason='BROKER_ORDER_MISMATCH';
     const store2=memoryStore(seed);
     const s2=createSandboxService({ownerToken:'owner-token-for-paper-test',getContext:()=>({analysis:result()}),
-      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},dependencies:{store:store2,broker:r2.broker,quotes:r2.quotes,catalog,now:r2.time,bootId:'switch-boot',idleTickMs:0}});
+      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},dependencies:{store:store2,broker:r2.broker,quotes:r2.quotes,catalog,now:r2.time,bootId:'switch-boot',idleTickMs:0}});
     await s2.tick();
     let st=await store2.read();
     assert.equal(st.orders.o1.state,'CANCELLED');assert.equal(st.orders.o1.retired.reason,'UPSTOX_SANDBOX_NEVER_FILLS');
@@ -154,7 +154,7 @@ const order=(o={})=>({instrumentKey:KEY,quantity:65,price:100,side:'BUY',tag:'ed
   // Same round trip through the service: Upstox-sandbox mode leaves a stuck order, PAPER clears it and re-arms.
   {
     const r3=rig(),store3=memoryStore(),mk=(kind,bootId,broker)=>createSandboxService({ownerToken:'owner-token-for-paper-test',getContext:()=>({analysis:result()}),
-      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',...(kind?{EDGE_SANDBOX_BROKER:kind}:{})},dependencies:{store:store3,broker,quotes:r3.quotes,catalog,now:r3.time,bootId,idleTickMs:0}});
+      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',...(kind?{EDGE_SANDBOX_BROKER:kind}:{})},dependencies:{store:store3,broker,quotes:r3.quotes,catalog,now:r3.time,bootId,idleTickMs:0}});
     await mk(null,'b1',r3.broker).tick();assert.equal((await store3.read()).broker,'PAPER');
     const fake={async getOrders(){return [];},async getPositions(){return [];},async placeOrder(){return {state:'ACKNOWLEDGED',orderId:'250930000555'};},async cancel(id){return {state:'ACKNOWLEDGED',orderId:id};}};
     r3.advance(31000);const up=mk('UPSTOX_SANDBOX','b2',fake);await up.tick();assert.equal((await store3.read()).broker,'UPSTOX_SANDBOX');
@@ -171,7 +171,7 @@ const order=(o={})=>({instrumentKey:KEY,quantity:65,price:100,side:'BUY',tag:'ed
     const r4=rig(),store4=memoryStore();let loseAck=false;
     const lossy={...r4.broker,async placeOrder(o){const res=await r4.broker.placeOrder(o);if(loseAck){loseAck=false;store4.failNext();}return res;}};
     const mk=(kind,bootId,broker)=>createSandboxService({ownerToken:'owner-token-for-paper-test',getContext:()=>({analysis:{...result(),timestamp:new Date(r4.time()).toISOString()}}),
-      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',...(kind?{EDGE_SANDBOX_BROKER:kind}:{})},dependencies:{store:store4,broker,quotes:r4.quotes,catalog,now:r4.time,bootId,idleTickMs:0}});
+      env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false',...(kind?{EDGE_SANDBOX_BROKER:kind}:{})},dependencies:{store:store4,broker,quotes:r4.quotes,catalog,now:r4.time,bootId,idleTickMs:0}});
     const first=mk(null,'l1',lossy);await first.tick();
     await store4.mutate(s=>control(s,'ARM','lost-ack-paper-arm-1',r4.time()));loseAck=true;await first.tick();
     assert.equal(r4.book.peek().orders.length,1,'the paper book committed the order');

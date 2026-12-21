@@ -105,7 +105,7 @@ const closedTrade=(id,day,netPnl,closedAt)=>({id,day,instrumentKey:KEY,contractI
         transaction_type:o.side,product:'I',order_type:o.orderType,status:o.orderType==='SL'?'trigger pending':'open',filled_quantity:0,average_price:0});return {state:'ACKNOWLEDGED',orderId:'b'+rows.length};},
       async cancel(id){rows.find(o=>o.order_id===id).status='cancelled';return {state:'ACKNOWLEDGED',orderId:id};}};
     const throttle=createAuthThrottle({now:()=>now});
-    const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},notify:(k,text)=>alerts.push({k,text}),
+    const service=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},notify:(k,text)=>alerts.push({k,text}),
       getContext:()=>({analysis:readyResult(now)}),
       dependencies:{store,broker,throttle,now:()=>now,bootId:'one',catalog:{async get(){return meta;},status:()=>({ready:true})},
         quotes:{async get(keys){return Object.fromEntries(keys.map(k=>[k,{instrumentKey:k,...q,receivedAt:now}]));}}}});
@@ -143,7 +143,7 @@ const closedTrade=(id,day,netPnl,closedAt)=>({id,day,instrumentKey:KEY,contractI
   {
     const store=memoryStore();let now=Date.parse('2026-10-28T10:00:20+05:30');
     const r={timestamp:new Date(now).toISOString(),expiry:'2026-11-03',spot:23010,market:{phase:'OPEN'},decision:{researchCandidatePlans:{plans:{}}}};
-    const service=createSandboxService({ownerToken:'o',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},getContext:()=>({analysis:{...r,timestamp:new Date(now).toISOString()}}),
+    const service=createSandboxService({ownerToken:'o',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true',EDGE_AUTO_ARM:'false'},getContext:()=>({analysis:{...r,timestamp:new Date(now).toISOString()}}),
       dependencies:{store,now:()=>now,advisor:{model:'m',async decide(){return {action:'SKIP',tier:'NONE',stopUnderlying:0,confidence:0.5,reason:'flat'};}},
         broker:{async getOrders(){return [];},async getPositions(){return [];}},catalog:{async get(){return null;},status:()=>({})},quotes:{async get(){return {};}}}});
     await store.mutate(s=>{E.configurePolicy(s,{requestId:'policy-decision-0001',dailyGoal:1000,dailyLoss:500,perTradeRisk:450,entryMode:'CLAUDE_DECIDES_V1'},now);});

@@ -5,7 +5,8 @@
 // Read-only GET of a cheap status route. Never touches trading, evidence or execution endpoints.
 
 const MODES=['off','market','weekdays','always'];
-const DEFAULT_MODE='weekdays';
+// 'always' uses about 744 of Render's 750 free monthly hours, so this must be the workspace's only free service.
+const DEFAULT_MODE='always';
 const PATH='/api/v1/market/status';
 const INTERVAL_MS=9*60000; // comfortably inside a 15-minute idle window
 
