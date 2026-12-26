@@ -113,6 +113,10 @@ Official references checked:
 - https://upstox.com/developer/api-documentation/get-full-market-quote/
 - https://upstox.com/developer/api-documentation/instruments/
 
+## Record only and per-trade risk
+
+With the PAPER broker in Record only mode, planned risk per trade is recorded (`PER_TRADE_RISK`) instead of refusing the entry, like the daily loss and losing-streak limits. The capital ceiling, one position at a time and entries per day stay enforced. Enforce mode and every other broker still refuse. The public status shows the active `limitMode`.
+
 ## Paper auto-arm
 
 With the PAPER broker the worker arms itself on weekdays from 09:15 to 15:00 IST, including after a restart or deploy, once the book is flat and freshly reconciled. It never arms after STOP (until the owner taps Arm), never clears a halt, keeps every daily lock and loss limit, and in AUTOPILOT or monthly-guardian setups requires the same checks as a manual ARM. Other brokers are never auto-armed. `EDGE_AUTO_ARM=false` turns it off. NSE holidays are not special-cased; entries still require the market phase to be OPEN.

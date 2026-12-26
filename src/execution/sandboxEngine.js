@@ -12,7 +12,7 @@ const minutes=t=>{const d=new Date(t+19800000);return d.getUTCHours()*60+d.getUT
 const terminal=o=>['COMPLETE','CANCELLED','REJECTED','EXPIRED'].includes(o.state);
 const working=o=>!terminal(o);
 const LIMIT_MODES=['ENFORCE','RECORD_ONLY'];
-// RECORD_ONLY: the loss limits (daily loss, losing streak, capital lowered by losses) keep evaluating but only record
+// RECORD_ONLY: the risk limits (per-trade risk, daily loss, losing streak, capital lowered by losses) keep evaluating but only record
 // what they would have done. It applies to paper fills only; any other broker always enforces.
 const recordOnly=s=>s.policy.limitMode==='RECORD_ONLY'&&s.broker==='PAPER';
 // A trade's P&L as it would have been with the limits enforced: a trade they would have refused was never taken
@@ -235,7 +235,7 @@ function planEntry(s,result,quote,meta,now,guardian=null,exitPolicy=exitIq.BASEL
   if(Object.keys(s.orders).length>=500||Object.keys(s.trades).length>=100)return 'STATE_CAPACITY_LIMIT';
   if(Object.values(s.trades).filter(t=>t.day===day(now)).length>=policy.maxTradesPerDay)return 'DAILY_TRADE_LIMIT';
   const risk=money((price-stopLimit)*meta.lotSize+policy.costReserve);
-  if(risk>policy.perTradeRisk)return 'RISK_LIMIT'; // trade size: always enforced
+  if(risk>policy.perTradeRisk&&limited('PER_TRADE_RISK'))return 'RISK_LIMIT';
   if(risk>policy.dailyLoss-Math.max(0,-pnlToday)&&limited('DAILY_LOSS_BUDGET'))return 'RISK_LIMIT';
   const outlay=price*meta.lotSize+policy.costReserve;
   if(outlay>policy.capital)return 'CAPITAL_LIMIT'; // the account cannot pay for it: always enforced

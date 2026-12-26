@@ -1,7 +1,7 @@
 'use strict';
 // RECORD_ONLY loss limits (paper only): the daily loss lock, losing-streak pause, remaining daily budget and the
-// capital ceiling lowered by losses keep evaluating but only record what they would have done. Trade size,
-// affordability, one position at a time and entries per day stay enforced. ENFORCE (the default) is unchanged.
+// capital ceiling lowered by losses, and planned risk per trade, keep evaluating but only record what they would
+// have done. Affordability, one position at a time and entries per day stay enforced. ENFORCE (the default) is unchanged.
 const assert=require('node:assert/strict');
 const E=require('./sandboxEngine');
 const BASE=Date.parse('2026-11-09T10:00:00+05:30');
@@ -75,7 +75,13 @@ const lastTrade=s=>Object.values(s.trades).sort((a,b)=>a.createdAt-b.createdAt).
 // --- RECORD_ONLY: the hard limits still refuse ---
 {
   const s=account('RECORD_ONLY');
-  assert.equal(E.planEntry(s,readyResult(),quote(BASE,99.95,100),{...meta,lotSize:200},BASE),'RISK_LIMIT','trade size above planned risk per trade');
+  s.policy.perTradeRisk=150; // planned risk for this lot is above 150
+  assert.equal(plan(s),'QUEUED','record-only notes per-trade risk instead of refusing');
+  assert.deepEqual(lastTrade(s).limitsWouldBlock,['PER_TRADE_RISK']);assert(lastTrade(s).plannedRisk>150);
+  const strict=account('ENFORCE');strict.policy.perTradeRisk=150;
+  assert.equal(plan(strict),'RISK_LIMIT','enforce still refuses on trade size');
+  const real=account('ENFORCE','UPSTOX_SANDBOX');real.policy.perTradeRisk=150;real.policy.limitMode='RECORD_ONLY';
+  assert.equal(plan(real),'RISK_LIMIT','only paper fills can record instead of refusing');
   const big=account('RECORD_ONLY');big.policy.perTradeRisk=500;big.policy.dailyLoss=1000;
   const bigQuote={instrumentKey:KEY,bid:159.95,ask:160,receivedAt:BASE};
   const r=readyResult();r.decision.risk.stop.value=159;r.decision.risk.target1.value=166;
