@@ -38,9 +38,31 @@ function eventOf(type, key, facts, {recipientKey,bootId,now}) {
     expiresAt:iso((type === 'EXECUTION_READY' ? Date.parse(occurredAt) : now) + ttl),...facts};
 }
 
+const emptyDay = date => ({day:date,openPolls:0,readyAlerts:0,invalidations:0,
+  gapCount:0,maxGapMs:0,coalesced:0,firstObservedAt:null,lastObservedAt:null,summaryQueued:false});
+
+// Session checks exist so that silence means something is wrong: they are sent even with zero polls.
+// context.tradingDay is true only on NSE trading days, so holidays and weekends stay quiet.
+function sessionDue(state, context, events) {
+  const today = day(context.now);
+  if (!context.dailySummary || !context.tradingDay) return;
+  const at = clock => Date.parse(today + 'T' + clock + ':00+05:30');
+  if (state.morningFor !== today && context.now >= at('09:20') && context.now < at('15:30')) {
+    const openPolls = state.daily?.day === today ? state.daily.openPolls : 0;
+    const lastObservedAt = state.daily?.day === today ? state.daily.lastObservedAt : null;
+    events.push(eventOf('MORNING_CHECK',today,{openPolls,lastObservedAt},context));
+    state.morningFor = today;
+  }
+  if (context.now >= at('15:45') && state.daily?.day !== today) {
+    summaryDue(state, context, events); // do not lose an unsent earlier day
+    state.daily = emptyDay(today);
+  }
+}
+
 function summaryDue(state, context, events) {
   const daily = state.daily;
-  if (!context.dailySummary || !daily?.openPolls || daily.summaryQueued ||
+  const silentToday = context.tradingDay && daily?.day === day(context.now);
+  if (!context.dailySummary || !daily || !(daily.openPolls || silentToday) || daily.summaryQueued ||
       context.now < Date.parse(daily.day + 'T15:45:00+05:30')) return;
   events.push(eventOf('DAILY_SUMMARY',daily.day,{daily:{...daily},coverage:'UNKNOWN',performanceIncluded:false},context));
   daily.summaryQueued = true;
@@ -62,8 +84,7 @@ function advanceTelegram(previous, context) {
     const gap = prior ? Date.parse(observation.observedAt) - Date.parse(prior.observedAt) : Infinity;
     const continuous = !state.baselineRequired && !context.resetBaseline && !observation.coalesced && sameDay && gap <= FRESH_MS;
     const date = day(Date.parse(observation.observedAt));
-    if (!state.daily || state.daily.day !== date) state.daily = {day:date,openPolls:0,readyAlerts:0,invalidations:0,
-      gapCount:0,maxGapMs:0,coalesced:0,firstObservedAt:null,lastObservedAt:null,summaryQueued:false};
+    if (!state.daily || state.daily.day !== date) state.daily = emptyDay(date);
     const daily = state.daily;
     if (observation.phase === 'OPEN') {
       const priorOpen = daily.lastObservedAt;
@@ -111,15 +132,17 @@ function advanceTelegram(previous, context) {
     state.activeEpisodeId = null;
     if (state.daily) state.daily.invalidations++;
   }
+  sessionDue(state, context, events);
   summaryDue(state, context, events);
   return {state,events};
 }
 
 function deliverable(event, state, {now,phase,bootId}) {
-  if (!event || event.version !== VERSION || !['EXECUTION_READY','READY_INVALIDATED','COLLECTOR_STALE','DAILY_SUMMARY'].includes(event.type) ||
+  if (!event || event.version !== VERSION || !['EXECUTION_READY','READY_INVALIDATED','COLLECTOR_STALE','DAILY_SUMMARY','MORNING_CHECK'].includes(event.type) ||
       !Number.isFinite(Date.parse(event.expiresAt)) || Date.parse(event.expiresAt) <= now ||
       !Number.isFinite(Date.parse(event.occurredAt)) || Date.parse(event.occurredAt) > now + 5000) return false;
   if (event.type === 'DAILY_SUMMARY') return true;
+  if (event.type === 'MORNING_CHECK') return day(now) === day(Date.parse(event.occurredAt));
   if (event.bootId !== bootId || state.bootId !== bootId) return false;
   if (event.type === 'COLLECTOR_STALE') return phase === 'OPEN' && state.baselineRequired === true &&
     state.staleWarnedFor === event.lastObservedAt && now - Date.parse(state.latest?.observedAt) > FRESH_MS;
@@ -130,11 +153,15 @@ function deliverable(event, state, {now,phase,bootId}) {
 
 function formatTelegramEvent(event) {
   const id = event.id.slice(0,12);
+  if (event.type === 'MORNING_CHECK') return ['EDGE · Morning check',
+    event.openPolls ? 'Collecting. Open-market polls so far: ' + event.openPolls : 'WARNING: no open-market polls recorded yet today.',
+    ...(event.lastObservedAt ? ['Last poll: ' + when(event.lastObservedAt)] : []),
+    'Sent: ' + when(event.occurredAt), 'Evidence: ' + id].join('\n');
   if (event.type === 'DAILY_SUMMARY') {
     const d = event.daily;
     return ['EDGE · Monitor summary · ' + d.day,
       'Observed open-market polls: ' + d.openPolls,
-      'Observation window: ' + when(d.firstObservedAt) + ' → ' + when(d.lastObservedAt),
+      d.openPolls ? 'Observation window: ' + when(d.firstObservedAt) + ' → ' + when(d.lastObservedAt) : 'WARNING: nothing was recorded during the session.',
       'READY alerts recorded: ' + d.readyAlerts + '; invalidations: ' + d.invalidations,
       'Detected gaps: ' + d.gapCount + '; longest observed interval: ' + Math.round(d.maxGapMs/1000) + 's',
       'Coalesced observations: ' + d.coalesced,

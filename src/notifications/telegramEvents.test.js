@@ -98,6 +98,22 @@ assert.equal(late.events[0].daily.day,'2026-10-26','late summary must retain the
 assert.equal(late.state.daily.day,'2026-10-27');
 const noMarket=observationOf({...source(closeTime,false),market:{phase:'CLOSED'}},closeTime);
 assert.equal(advanceTelegram(null,context(closeTime,noMarket,{phase:'CLOSED'})).events.length,0,'unknown/unobserved day is not a no-trade summary');
+// Session checks: sent on trading days even when nothing was recorded, once each.
+const trading={tradingDay:true};
+const morningAt=Date.parse('2026-10-28T03:50:00Z'); // 09:20 IST
+assert.equal(advanceTelegram(null,context(morningAt-1000,null,trading)).events.length,0);
+const morning=advanceTelegram(null,context(morningAt,null,trading));
+assert.deepEqual(morning.events.map(e=>e.type),['MORNING_CHECK']);
+assert(formatTelegramEvent(morning.events[0]).includes('WARNING: no open-market polls'));
+assert.equal(deliverable(morning.events[0],morning.state,context(morningAt+1000,null,{bootId:'restarted'})),true);
+assert.equal(advanceTelegram(morning.state,context(morningAt+60000,null,{...trading,bootId:'restarted'})).events.length,0);
+const healthy=advanceTelegram(step(null,morningAt-60000).state,context(morningAt,observe(morningAt),trading));
+assert(formatTelegramEvent(healthy.events[0]).includes('Open-market polls so far: 2'));
+const silentClose=advanceTelegram(morning.state,context(Date.parse('2026-10-28T10:15:00Z'),null,{...trading,phase:'CLOSED'}));
+assert.deepEqual(silentClose.events.map(e=>e.type),['DAILY_SUMMARY']);
+assert(formatTelegramEvent(silentClose.events[0]).includes('nothing was recorded'));
+assert.equal(advanceTelegram(silentClose.state,context(Date.parse('2026-10-28T10:16:00Z'),null,{...trading,phase:'CLOSED'})).events.length,0);
+assert.equal(advanceTelegram(null,context(morningAt,null,{tradingDay:false})).events.length,0,'holidays stay quiet');
 const readyText=formatTelegramEvent(readyEvent);
 assert(readyText.includes('Do not use after:'));
 assert(readyText.includes('recheck current entry, prices and risk'));
