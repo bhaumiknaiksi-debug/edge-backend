@@ -111,3 +111,7 @@ Official references checked for this implementation:
 - https://core.telegram.org/bots/api#getchat
 - https://core.telegram.org/bots/api#responseparameters
 - https://core.telegram.org/bots/faq#how-do-i-avoid-hitting-limits
+
+## Session checks
+
+On NSE trading days a morning check is queued at 09:20 IST (or on the first tick after it, until 15:30) and the close summary at 15:45, both even when nothing was recorded, so silence or a warning means collection needs attention. They follow `EDGE_TELEGRAM_DAILY_SUMMARY_ENABLED`. A sleeping host sends nothing.

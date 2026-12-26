@@ -56,7 +56,7 @@ const app = express();
 app.use(express.json());
 const edgeWebPush = buildWebPush();
 const dataPool = createDatabase();
-const edgeTelegram = buildTelegram({pool:dataPool,getMarketPhase,getCurrentResult:()=>lastResult});
+const edgeTelegram = buildTelegram({pool:dataPool,getMarketPhase,isTradingDay,getCurrentResult:()=>lastResult});
 const sandboxExecution = createSandboxService({pool:dataPool,ownerToken:process.env.EDGE_PUSH_OWNER_TOKEN,getContext:()=>({analysis:lastResult,autopilotBatch:opportunityResearch.autopilotSnapshot()}),
   notify:(key,text)=>edgeTelegram.alert(key,text)}); // edgeTelegram is defined below; only called after startup
 const shadowEvents = createShadowEvents({pool:dataPool,enabled:process.env.EDGE_SHADOW_EVENTS_ENABLED === 'true'});
@@ -173,6 +173,11 @@ function getMarketPhase() {
   if (mins >= 540 && mins < 555) return 'PRE_OPEN';
   if (mins >= 555 && mins < 940) return 'OPEN';
   return 'CLOSED';
+}
+
+function isTradingDay(time) {
+  const ist = new Date(time + 19800000);
+  return ist.getUTCDay() !== 0 && ist.getUTCDay() !== 6 && !NSE_FO_HOLIDAYS_2026.has(ist.toISOString().slice(0, 10));
 }
 
 function getMinutesRemainingIST() {

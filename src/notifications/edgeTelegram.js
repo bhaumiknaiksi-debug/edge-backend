@@ -16,7 +16,7 @@ function telegramConfig(env, hasPool) {
     recipientKey:reason ? null : hash([token.split(':')[0],chatId])};
 }
 
-function buildTelegram({pool,env = process.env,getMarketPhase,getCurrentResult = () => null,dependencies = {}}) {
+function buildTelegram({pool,env = process.env,getMarketPhase,isTradingDay = () => false,getCurrentResult = () => null,dependencies = {}}) {
   const config = telegramConfig(env,!!pool || !!dependencies.store);
   const now = dependencies.now || Date.now;
   const startedAt = now(), bootId = dependencies.bootId || randomUUID();
@@ -29,7 +29,7 @@ function buildTelegram({pool,env = process.env,getMarketPhase,getCurrentResult =
   const status = () => ({version:'EDGE_TELEGRAM_V1',enabled:config.enabled,configured:!config.reason,transportReady:initialized,
     sendOnly:true,liveDecisionImpact:false,reason:initError,recordingError,deliveryError,processCounters:{...counters}});
   const context = observation => ({observation,now:now(),phase:getMarketPhase(),bootId,startedAt,
-    dailySummary:config.dailySummary,resetBaseline:recordingGap});
+    dailySummary:config.dailySummary,tradingDay:isTradingDay(now()),resetBaseline:recordingGap});
 
   async function initialize() {
     if (config.reason || stopped) return false;
