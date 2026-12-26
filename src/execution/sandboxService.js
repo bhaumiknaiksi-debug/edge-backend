@@ -45,6 +45,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   const adviceFresh=time=>!!advice&&time-Date.parse(advice.decidedAt)<=90000&&time>=Date.parse(advice.decidedAt)-60000;
   // The analysis the executor sees, with the latest model decision attached alongside (never inside) EDGE's decision.
   const context=()=>{const c=getContext()||{};return c.analysis?{...c,analysis:{...c.analysis,claudeDecision:advice,autopilotBatch:autopilotConfigured?c.autopilotBatch:null}}:c;};
+  let limitMode=null;
   let running=false,stopped=false,timer=null,lastError=reason,lastTickAt=null,lastEntryResult=null,brokerReads=null,positionBasis=null,tickCount=0,lastTickStartedAt=null,lastErrorAt=null;
   // A failed broker read while flat (no open trade, no working order) carries no exposure: entries pause
   // (reconciliation goes stale) and reads are retried for READ_GRACE_MS before halting. Auth failures and any
@@ -75,7 +76,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   const flat=s=>!Object.values(s.orders||{}).some(o=>!engine.terminal(o))&&!Object.values(s.trades||{}).some(t=>!t.closedAt);
   const publicStatus=()=>({version:'EDGE_SANDBOX_EXECUTION_V1',enabled,mode:'SANDBOX',broker:brokerKind,fillModel:brokerKind==='PAPER'?FILL_MODEL:'UPSTOX_SANDBOX_SIMULATED_RESPONSES',liveOrdersSupported:false,
     liveDecisionImpact:false,configured:!reason,reason:lastError,lastTickAt,lastEntryResult,brokerReads,positionBasis,tickCount,lastTickStartedAt,lastErrorAt,
-    readFailingSince:iso(readFailingSince),lastReadFailure,lastFailureDiagnostic,readGraceSeconds:readGraceMs/1000,advisorConfigured:!!advisor,monthlyGuardianEnabled:monthlyEnabled,autopilotConfigured,autopilotExitPolicy:exitPolicyValid?exitPolicy:null,autoArm:autoArmState});
+    readFailingSince:iso(readFailingSince),lastReadFailure,lastFailureDiagnostic,readGraceSeconds:readGraceMs/1000,limitMode,advisorConfigured:!!advisor,monthlyGuardianEnabled:monthlyEnabled,autopilotConfigured,autopilotExitPolicy:exitPolicyValid?exitPolicy:null,autoArm:autoArmState});
   const clean=e=>/^[A-Z_]{3,80}$/.test(e?.message||'')?e.message:'SANDBOX_SERVICE_UNAVAILABLE';
   const human=x=>String(x||'').toLowerCase().replaceAll('_',' ');
   const send=(key,text)=>{try{notify(key,text);}catch(_){}};
@@ -181,7 +182,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
         return engine.claim(s,now(),(!monthlyEnabled||guardian?.ok&&freshGuardian(s,now()))&&(!pending||currentAllowed(pending,{...context(),quotes},now(),s.policy)));
       },{guardianSnapshot:monthlyEnabled});
       stage='STATE_NOTIFICATION';
-      positionBasis=prepared.state.positionBasis;watch(prepared.state);
+      positionBasis=prepared.state.positionBasis;limitMode=prepared.state.policy.limitMode||'ENFORCE';watch(prepared.state);
       if(autoArmState==='AUTO_ARMED')send('AUTO_ARM:'+engine.day(now()),'EDGE paper trading auto-armed. Tap Stop on the control page to keep it off.');
       const action=prepared.result;
       if(action){
