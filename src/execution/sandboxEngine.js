@@ -3,6 +3,9 @@
 const {createHash}=require('node:crypto');
 const exitIq=require('./exitIqPaper');
 const {selectCandidate,expiryBucket,MODES,DEFAULT_MODE}=require('./candidateSelection');
+const {entryPrice,stopLimitPrice,orderRisk}=require('./riskMath');
+const {DEFAULT_NSE_HOLIDAYS}=require('../health/marketClock');
+const ACKABLE_HALTS=new Set(['SANDBOX_SERVICE_UNAVAILABLE','SANDBOX_READ_UNAVAILABLE']);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const clone=x=>JSON.parse(JSON.stringify(x));
 const money=x=>Math.round(x*100)/100;
@@ -160,15 +163,15 @@ function control(s,operation,requestId,now){
     if(Object.values(s.orders).some(o=>working(o))||Object.values(s.trades).some(t=>!t.closedAt))throw Error('FLAT_ACCOUNT_REQUIRED');
     s.killed=false;s.haltReason=null;s.armed=true;s.armedDay=day(now);s.ownerStopped=false;
   } else if(operation==='ACK_HALT'){
-    if(s.broker!=='PAPER'||s.armed||!s.killed||s.haltReason!=='SANDBOX_SERVICE_UNAVAILABLE')throw Error('HALT_ACK_NOT_ALLOWED');
+    if(s.broker!=='PAPER'||s.armed||!s.killed||!ACKABLE_HALTS.has(s.haltReason))throw Error('HALT_ACK_NOT_ALLOWED');
     if(!s.reconciledAt||now-s.reconciledAt>10000||s.reconciledAt>now)throw Error('FRESH_RECONCILIATION_REQUIRED');
     if(Object.values(s.orders).some(working)||Object.values(s.trades).some(t=>!t.closedAt))throw Error('FLAT_ACCOUNT_REQUIRED');
     if(Object.keys(s.commands).length>=1000)throw Error('COMMAND_LIMIT');
-    s.haltReason=null; // acknowledge old generic halt without arming or clearing any risk lock
+    s.haltReason=null; // acknowledge old operational/read halt without arming or clearing any risk lock
   } else throw Error('INVALID_CONTROL');
   if(Object.keys(s.commands).length<1000)s.commands[requestId]=operation;
 }
-const inSession=now=>{const weekday=new Date(now+19800000).getUTCDay();return weekday!==0&&weekday!==6&&minutes(now)>=555&&minutes(now)<930;};
+const inSession=now=>{const weekday=new Date(now+19800000).getUTCDay();return weekday!==0&&weekday!==6&&!DEFAULT_NSE_HOLIDAYS.has(day(now))&&minutes(now)>=555&&minutes(now)<930;};
 // Paper only: re-arms after a restart or a new day, so the owner does not have to. It never overrides STOP, never
 // clears a halt, and needs the same fresh reconciliation and flat book as a manual ARM. Daily locks are untouched.
 function autoArm(s,now){
@@ -178,7 +181,7 @@ function autoArm(s,now){
   if(s.haltReason)return 'HALTED';
   if(s.armed&&!s.killed&&s.armedDay===day(now))return 'ARMED';
   const weekday=new Date(now+19800000).getUTCDay();
-  if(weekday===0||weekday===6||minutes(now)<555||minutes(now)>=900)return 'OUTSIDE_SESSION';
+  if(weekday===0||weekday===6||DEFAULT_NSE_HOLIDAYS.has(day(now))||minutes(now)<555||minutes(now)>=900)return 'OUTSIDE_SESSION';
   if(!s.reconciledAt||now-s.reconciledAt>10000||s.reconciledAt>now)return 'RECONCILIATION_STALE';
   if(Object.values(s.orders).some(working)||Object.values(s.trades).some(t=>!t.closedAt))return 'NOT_FLAT';
   s.killed=false;s.armed=true;s.armedDay=day(now);
@@ -212,11 +215,12 @@ function planEntry(s,result,quote,meta,now,guardian=null,exitPolicy=exitIq.BASEL
   if((quote.ask-quote.bid)/quote.ask>0.025)return 'SPREAD_TOO_WIDE';
   if(pick.source==='AUTOPILOT_PAPER'&&(meta.lotSize!==pick.expectedLotSize||quote.ask>pick.maxAsk||!Number.isFinite(quote.exchangeAt)||quote.exchangeAt>now+1000||now-quote.exchangeAt>10000))return 'AUTOPILOT_QUOTE_OR_LOT_CHANGED';
   const tick=meta.tickSizeRupees,up=x=>money(Math.ceil((x-1e-8)/tick)*tick),down=x=>money(Math.floor((x+1e-8)/tick)*tick);
-  const price=up(quote.ask),planned=pick.exitPlan({price,bid:quote.bid,ask:quote.ask,tick,down}),stop=planned.stop;
+  // Entry, stop-limit and planned loss come from riskMath, the same formula the signal engine sizes with.
+  const price=entryPrice(quote.ask,tick),planned=pick.exitPlan({price,bid:quote.bid,ask:quote.ask,tick,down}),stop=planned.stop;
   const auto=pick.source==='AUTOPILOT_PAPER';
   if(auto&&!exitIq.POLICIES.includes(exitPolicy))return 'EXIT_IQ_POLICY_INVALID';
   const target=auto&&exitPolicy==='CONVEX_RATCHET'?null:auto&&['STEP_LOCK','STEP_LOCK_STAGNATION'].includes(exitPolicy)?down(price+16):planned.target;
-  const stopLimit=down(stop-Math.max(tick,stop*0.005));
+  const stopLimit=stopLimitPrice(stop,tick);
   if(!positive(stop)||stop>=price||(!(auto&&exitPolicy==='CONVEX_RATCHET'&&target===null)&&(!positive(target)||target<=price))||!positive(stopLimit))return 'EXECUTABLE_EXIT_PLAN_REQUIRED';
   const policy=s.policy,record=recordOnly(s),value=record?limitPnl:t=>t.netPnl;
   const closed=Object.values(s.trades).filter(t=>t.closedAt&&t.buys>0&&value(t)!==null);
@@ -234,10 +238,9 @@ function planEntry(s,result,quote,meta,now,guardian=null,exitPolicy=exitIq.BASEL
   if(Object.values(s.trades).some(t=>!t.closedAt)||Object.values(s.orders).some(o=>working(o)))return 'EXPOSURE_ALREADY_EXISTS';
   if(Object.keys(s.orders).length>=500||Object.keys(s.trades).length>=100)return 'STATE_CAPACITY_LIMIT';
   if(Object.values(s.trades).filter(t=>t.day===day(now)).length>=policy.maxTradesPerDay)return 'DAILY_TRADE_LIMIT';
-  const risk=money((price-stopLimit)*meta.lotSize+policy.costReserve);
+  const {risk,capital:outlay}=orderRisk({price,stopLimit,lotSize:meta.lotSize,costReserve:policy.costReserve});
   if(risk>policy.perTradeRisk&&limited('PER_TRADE_RISK'))return 'RISK_LIMIT';
   if(risk>policy.dailyLoss-Math.max(0,-pnlToday)&&limited('DAILY_LOSS_BUDGET'))return 'RISK_LIMIT';
-  const outlay=price*meta.lotSize+policy.costReserve;
   if(outlay>policy.capital)return 'CAPITAL_LIMIT'; // the account cannot pay for it: always enforced
   if(outlay>Math.max(0,policy.capital+Math.min(0,totalPnl))&&limited('CAPITAL_AFTER_LOSSES'))return 'CAPITAL_LIMIT';
   // Additional paper-only constraint; the existing gates remain intact.

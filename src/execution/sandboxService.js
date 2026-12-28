@@ -14,7 +14,7 @@ const {createMarketQuotes}=require('./marketQuotes');
 const {timingSafeOwnerToken}=require('../notifications/edgeWebPush');
 const {createClaudeAdvisor,buildSnapshot}=require('./claudeAdvisor');
 const {rejectOwner}=require('../health/authThrottle');
-function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.env,dependencies={},notify=()=>{}}){
+function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.env,dependencies={},notify=()=>{},onPolicyChange=()=>{}}){
   const enabled=env.EDGE_SANDBOX_EXECUTION_ENABLED==='true';
   const monthlyEnabled=env.EDGE_MONTHLY_GUARDIAN_ENABLED==='true';
   const autopilotEnabled=env.EDGE_AUTOPILOT_PAPER_ENABLED==='true';
@@ -117,15 +117,16 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
       pick.leg.instrumentKey===order.instrumentKey&&pick.leg.contractId===order.contractId&&
       !!q&&q.bid>0&&q.ask>=q.bid&&(q.ask-q.bid)/q.ask<=0.025&&q.receivedAt<=time&&time-q.receivedAt<=10000;
   }
-  async function tick(){
-    if(reason||running||stopped)return publicStatus();running=true;tickCount++;lastTickStartedAt=new Date(now()).toISOString();
+  async function tick(force=false){
+    if(reason||running||stopped)return publicStatus();running=true;
     let stage='IDLE_STATE_READ';
     try{
-      if(idleTickMs>0&&lastCompletedAt!==null&&now()-lastCompletedAt<idleTickMs){
+      if(!force&&idleTickMs>0&&lastCompletedAt!==null&&now()-lastCompletedAt<idleTickMs){
         const idle=await store.read().catch(()=>null);
         // Auto-arm leaves the book armed overnight and at weekends, so outside the session it idles too.
         if(idle&&(!idle.armed||!engine.inSession(now()))&&flat(idle))return publicStatus();
       }
+      tickCount++;lastTickStartedAt=new Date(now()).toISOString();
       stage='ACQUIRE_LEASE';
       const time=now();
       const lease=await store.mutate(s=>{
@@ -311,10 +312,16 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
     app.post(base+'/policy',guard(async(req,res)=>{
       if(req.body?.confirmSandbox!==true)return res.status(400).json({error:'SANDBOX_CONFIRMATION_REQUIRED'});
       const updated=await store.mutate(s=>engine.configurePolicy(s,req.body||{},now()));
-      const p=updated.state.policy;res.json({mode:'SANDBOX',policy:p,dailyLossGoalRatio:p.dailyLoss/(p.dailyGoal||1000),liveOrdersSupported:false});
+      const p=updated.state.policy;
+      // The signal engine sizes with these limits: tell it now, before the response, so no approval outlives the change.
+      try{onPolicyChange(p);}catch(_){}
+      res.json({mode:'SANDBOX',policy:p,dailyLossGoalRatio:p.dailyLoss/(p.dailyGoal||1000),liveOrdersSupported:false});
     }));
     for(const [path,operation] of [['arm','ARM'],['stop','STOP'],['ack-halt','ACK_HALT']])app.post(base+'/'+path,guard(async(req,res)=>{
       if(req.body?.confirmSandbox!==true)return res.status(400).json({error:'SANDBOX_CONFIRMATION_REQUIRED'});
+      if(operation==='ACK_HALT'&&!lastError&&(!lastTickAt||now()-Date.parse(lastTickAt)>10000)&&!running){
+        await tick(true).catch(()=>{});
+      }
       const updated=await store.mutate((s,archived)=>{
         if(operation==='ARM'&&s.policy.entryMode==='AUTOPILOT_PAPER_V1'&&!autopilotConfigured)throw Error('AUTOPILOT_CONFIGURATION_REQUIRED');
         if(operation==='ACK_HALT'&&(lastError||!lastTickAt||now()-Date.parse(lastTickAt)>10000))throw Error('FRESH_WORKER_CHECK_REQUIRED');

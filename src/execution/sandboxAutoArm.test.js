@@ -25,7 +25,9 @@ const ready=(now=MON,broker='PAPER')=>{const s=E.initialState();s.broker=broker;
 {
   const h=ready();h.haltReason='EXIT_ATTEMPTS_EXHAUSTED';assert.equal(E.autoArm(h,MON),'HALTED');assert.equal(h.haltReason,'EXIT_ATTEMPTS_EXHAUSTED');
   assert.equal(E.autoArm(ready(MON,'UPSTOX_SANDBOX'),MON),'PAPER_ONLY');
-  for(const t of ['2026-12-21T09:14:00+05:30','2026-12-21T15:00:00+05:30','2026-12-26T10:00:00+05:30'])assert.equal(E.autoArm(ready(at(t)),at(t)),'OUTSIDE_SESSION');
+  for(const t of ['2026-12-21T09:14:00+05:30','2026-12-21T15:00:00+05:30','2026-12-26T10:00:00+05:30','2026-12-25T10:00:00+05:30','2027-01-26T10:00:00+05:30'])assert.equal(E.autoArm(ready(at(t)),at(t)),'OUTSIDE_SESSION');
+  assert.equal(E.inSession(at('2027-01-26T10:00:00+05:30')),false);
+  assert.equal(E.inSession(at('2027-01-01T10:00:00+05:30')),true);
   assert.equal(E.autoArm(ready(MON-11000),MON),'RECONCILIATION_STALE');
   const f=ready();f.trades.a={id:'a'};assert.equal(E.autoArm(f,MON),'NOT_FLAT');assert.equal(f.armed,false);
 }
@@ -36,12 +38,13 @@ const ready=(now=MON,broker='PAPER')=>{const s=E.initialState();s.broker=broker;
   const store=memoryStore(),on=make({},store);await on.service.tick();
   assert.equal((await store.read()).armed,true);assert.equal(on.service.status().autoArm,'AUTO_ARMED');assert.deepEqual(on.alerts,['AUTO_ARM:2026-12-21']);
   await on.service.tick();assert.equal(on.service.status().autoArm,'ARMED');assert.equal(on.alerts.length,1);
-  // Armed and flat at the weekend: ticks are throttled, not run every time.
+  // Armed and flat at the weekend: ticks are throttled, not run every time, and lastTickStartedAt stays <= lastTickAt.
   let clock=at('2026-12-26T10:00:00+05:30'),reads=0;const weekendStore=memoryStore({...E.initialState(),broker:'PAPER',armed:true,killed:false,armedDay:'2026-12-25'});
   const idle=createSandboxService({ownerToken:'owner-token-test',env:{EDGE_SANDBOX_EXECUTION_ENABLED:'true'},getContext:()=>({}),dependencies:{store:weekendStore,now:()=>clock,bootId:'one',
     broker:{async getOrders(){reads++;return [];},async getPositions(){return [];}},quotes:{async get(){return {};}},catalog:{async get(){return null;},status:()=>({})}}});
   await idle.tick();await weekendStore.mutate(s=>{s.armed=true;s.killed=false;});const after=reads;clock+=2000;await idle.tick();assert.equal(reads,after);
+  assert.ok(Date.parse(idle.status().lastTickStartedAt)<=Date.parse(idle.status().lastTickAt),'idle skip must not leave lastTickStartedAt ahead of lastTickAt');
   const offStore=memoryStore(),off=make({EDGE_AUTO_ARM:'false'},offStore);await off.service.tick();
   assert.equal((await offStore.read()).armed,false);assert.equal(off.service.status().autoArm,'DISABLED');
-  console.log('sandboxAutoArm PASS: restart and new-day re-arm, STOP and halts respected, paper only, session and flatness gates, off switch');
+  console.log('sandboxAutoArm PASS: restart and new-day re-arm, STOP and halts respected, paper only, session/holiday and flatness gates, off switch');
 })().catch(e=>{console.error(e);process.exitCode=1;});

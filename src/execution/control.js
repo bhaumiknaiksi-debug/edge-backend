@@ -20,7 +20,7 @@
    el('position-basis').textContent=data.status?.broker==='PAPER'?'Paper fills: EDGE fills its own orders against live Upstox prices (buys at the ask, sells at the bid). No broker order is sent.':s.positionBasis==='SANDBOX_ORDER_BOOK_DERIVED'?'Exposure is derived from sandbox order fills; it is not independently confirmed by a positions API.':s.positionBasis==='BROKER_POSITIONS'?'Exposure is checked against broker positions.':'';
    const autoReady=data.status?.autopilotConfigured===true;
    el('autopilot-option').disabled=!autoReady;
-   el('ack-halt').disabled=!(s.killed&&!s.armed&&s.haltReason==='SANDBOX_SERVICE_UNAVAILABLE'&&!data.status?.reason&&orders.every(o=>['COMPLETE','CANCELLED','REJECTED','EXPIRED'].includes(o.state))&&trades.every(t=>t.closedAt));
+   el('ack-halt').disabled=!(s.killed&&!s.armed&&['SANDBOX_SERVICE_UNAVAILABLE','SANDBOX_READ_UNAVAILABLE'].includes(s.haltReason)&&!data.status?.reason&&orders.every(o=>['COMPLETE','CANCELLED','REJECTED','EXPIRED'].includes(o.state))&&trades.every(t=>t.closedAt));
    el('autopilot-line').textContent=autoReady?'AUTOPILOT configuration enabled (paper only). Exit policy: '+data.status.autopilotExitPolicy+'. Not a validated profitable strategy.':'AUTOPILOT configuration disabled; existing modes unchanged.';
    el('arm').disabled=s.armed||(s.policy.entryMode==='AUTOPILOT_PAPER_V1'&&!autoReady);el('stop').disabled=false;
    const live=data.status,fresh=live.lastTickAt&&Date.now()-Date.parse(live.lastTickAt)<30000,at=v=>v?new Date(v).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):null;
