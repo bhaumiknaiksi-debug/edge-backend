@@ -17,8 +17,10 @@ function buildObservation(analysis,{lotSize,budget,observedAt=Date.now()}={}){
   const deltaAvailable=typeof legs.legDelta==='number'&&Number.isFinite(legs.legDelta)&&Math.abs(legs.legDelta)>0&&Math.abs(legs.legDelta)<=1;
   const input={strategy:plan.strategy,tradeLegs:legs,spot:analysis.spot,support:analysis.support?.strike,resistance:analysis.resistance?.strike,
    ceWall:analysis.structure?.ceWall,peWall:analysis.structure?.peWall,expectedMove:analysis.expectedMove,regime:d.regime,
-   features:analysis.market.features,marketPhase:analysis.market.phase,dte:analysis.dte};
-  const setup=qualifySetup(input),entry=tier==='A'?d.entry:buildEntryPlan(input),risk=tier==='A'?d.risk:directional&&!deltaAvailable?{status:'UNAVAILABLE',reason:'Recorded option delta is unavailable.'}:buildRiskPlan(input);
+   features:analysis.market.features,marketPhase:analysis.market.phase,dte:analysis.dte,
+   chartIntelligence:analysis.market?.chartIntelligence||analysis.context?.chartIntelligence||null,
+   setupFeatures:analysis.market?.context?.setupFeatures||analysis.setupFeatures||null};
+  const setup=qualifySetup(input),entry=tier==='A'?d.entry:buildEntryPlan(input),risk=tier==='A'?d.risk:directional&&!deltaAvailable?{status:'UNAVAILABLE',reason:'Recorded option delta is unavailable.'}:buildRiskPlan({...input,triggerInvalidation:entry?.snapshot?.invalidationLevel??null});
   const position=tier==='A'?d.position:buildPositionPlan({...input,risk,budget});
   const gates={market:true,regime:!!d.regime?.direction&&(plan.strategy==='IRON_CONDOR'||d.regime.direction!=='NEUTRAL'),strategy:plan.strategy!=='WAIT',
    setup:setup.qualified,trigger:entry?.triggerReady===true,price:entry?.priceReady===true,liquidity:entry?.liquidityReady===true,

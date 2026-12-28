@@ -98,7 +98,229 @@ function flowLabel(features) {
   return features?.optionFlow?.aggregate?.label || 'UNAVAILABLE';
 }
 
-function buildTrigger({ strategy, spot, support, resistance, ceWall, peWall, regime, features, tradeLegs }) {
+function structuralAnchorTrigger({ strategy, spot, support, resistance, features, chartIntelligence, setupFeatures }) {
+  const s = n(spot);
+  const sup = n(support);
+  const res = n(resistance);
+  const isBull = strategy === 'LONG_CALL' || strategy === 'BULL_CALL_SPREAD';
+  const trend5 = n(features?.trend5mPct);
+  const trend15 = n(features?.trend15mPct);
+  const trend30 = n(features?.trend30mPct);
+  const session = n(features?.sessionChangePct);
+  const flow = flowLabel(features);
+  const bullishFlow = flow === 'BULLISH_FLOW';
+  const bearishFlow = flow === 'BEARISH_FLOW';
+
+  const hasStructure = !!(setupFeatures || chartIntelligence);
+  if (!hasStructure) {
+    if (isBull) {
+      const reclaim = res !== null && s >= res;
+      const momentum = (trend30 !== null && trend30 > 0) || (session !== null && session > 0) || bullishFlow;
+      return {
+        ready: reclaim && momentum,
+        reclaim,
+        breakdown: false,
+        momentum,
+        triggerBasis: 'CHAIN_RESISTANCE_FALLBACK',
+        anchorName: res !== null ? 'RESISTANCE' : null,
+        anchorLevel: res,
+        invalidationLevel: sup,
+        extensionPoints: res !== null ? round(s - res) : null,
+        maxExtensionPoints: null,
+        exhausted: false,
+        falseBreakGuarded: false,
+        vwapPullback: false,
+        reason: reclaim && momentum
+          ? (strategy === 'BULL_CALL_SPREAD' ? 'Bullish structure confirmed.' : 'Resistance reclaimed with directional confirmation.')
+          : (strategy === 'BULL_CALL_SPREAD' ? 'Debit spread needs breakout confirmation.' : 'Breakout confirmation is still required.')
+      };
+    }
+    const breakdown = sup !== null && s <= sup;
+    const momentum = (trend30 !== null && trend30 < 0) || (session !== null && session < 0) || bearishFlow;
+    return {
+      ready: breakdown && momentum,
+      reclaim: false,
+      breakdown,
+      momentum,
+      triggerBasis: 'CHAIN_SUPPORT_FALLBACK',
+      anchorName: sup !== null ? 'SUPPORT' : null,
+      anchorLevel: sup,
+      invalidationLevel: res,
+      extensionPoints: sup !== null ? round(sup - s) : null,
+      maxExtensionPoints: null,
+      exhausted: false,
+      falseBreakGuarded: false,
+      vwapPullback: false,
+      reason: breakdown && momentum
+        ? (strategy === 'BEAR_PUT_SPREAD' ? 'Bearish structure confirmed.' : 'Support broken with directional confirmation.')
+        : (strategy === 'BEAR_PUT_SPREAD' ? 'Debit spread needs breakdown confirmation.' : 'Breakdown confirmation is still required.')
+    };
+  }
+
+  const or = setupFeatures?.openingRange || {};
+  const vw = setupFeatures?.vwap || {};
+  const atr = n(setupFeatures?.atr?.value) ?? n(chartIntelligence?.technicals?.atr);
+  const maxExt = atr !== null && atr > 0 ? round(Math.max(35, Math.min(100, atr * 2.5))) : 75;
+  const minStopGap = atr !== null && atr > 0 ? Math.max(12, Math.min(35, atr * 0.6)) : 15;
+  const s5 = chartIntelligence?.structure?.fiveMinute || {};
+  const s15 = chartIntelligence?.structure?.fifteenMinute || {};
+  const prevDay = chartIntelligence?.previousDay || {};
+  const cpr = chartIntelligence?.cpr?.daily || {};
+  const events = Array.isArray(chartIntelligence?.levelEvents) ? chartIntelligence.levelEvents : [];
+  const verdict = chartIntelligence?.verdict || null;
+  const vwVal = vw.available ? n(vw.value) : null;
+  const vwDist = vw.available ? n(vw.distancePct) : null;
+  const vwSlope = vw.available ? n(vw.slope) : null;
+
+  if (isBull) {
+    const anchors = [
+      or.available && n(or.high) !== null && n(or.low) !== null && n(or.high) > n(or.low)
+        ? { name: 'ORB_HIGH', level: n(or.high), invalidation: n(or.low) } : null,
+      n(s15.lastSwingHigh) !== null ? { name: 'SWING_15M_HIGH', level: n(s15.lastSwingHigh), invalidation: n(s15.lastSwingLow) } : null,
+      n(s5.lastSwingHigh) !== null ? { name: 'SWING_5M_HIGH', level: n(s5.lastSwingHigh), invalidation: n(s5.lastSwingLow) } : null,
+      n(prevDay.high) !== null ? { name: 'PDH', level: n(prevDay.high), invalidation: n(prevDay.low) } : null,
+      n(cpr.tc) !== null ? { name: 'CPR_TC', level: n(cpr.tc), invalidation: n(cpr.bc) } : null
+    ].filter(Boolean);
+
+    const broken = anchors
+      .filter(a => s > a.level)
+      .map(a => ({ ...a, ext: round(s - a.level) }))
+      .sort((a, b) => a.ext - b.ext);
+
+    const orbActive = broken.find(a => a.name === 'ORB_HIGH' && a.ext <= maxExt) || null;
+    const activeBreak = orbActive || broken.find(a => a.ext <= maxExt) || null;
+    const exhaustedOnly = !activeBreak && broken.length > 0;
+    const retestConfirmed = events.some(e => e?.type === 'RETEST_HELD_ABOVE' && n(e.value) !== null && s >= n(e.value) && s - n(e.value) <= maxExt);
+    const sweepRejected = events.some(e => (e?.type === 'LIQUIDITY_SWEEP_HIGH' || e?.type === 'BEARISH_REJECTION') && n(e.value) !== null && Math.abs(s - n(e.value)) <= maxExt * 0.6);
+    const counterShortTrend = trend5 !== null && trend5 < -0.15;
+    const falseBreakGuarded = sweepRejected || counterShortTrend || verdict === 'BEARISH';
+
+    const vwapPullback = vw.available && vwVal !== null && s > vwVal &&
+      vwDist !== null && vwDist >= 0 && vwDist <= 0.40 &&
+      (vwSlope === null || vwSlope >= 0) &&
+      trend5 !== null && trend5 > 0 && trend15 !== null && trend15 > 0;
+
+    const overExtendedVwap = vwDist !== null && vwDist > 0.65;
+    const exhausted = (exhaustedOnly && overExtendedVwap) || (activeBreak === null && broken.length > 0 && overExtendedVwap);
+    const reclaim = !exhausted && !falseBreakGuarded && (!!activeBreak || retestConfirmed || vwapPullback);
+    const momentum = (trend5 !== null && trend5 > 0) || (trend15 !== null && trend15 > 0) ||
+      (trend30 !== null && trend30 > 0) || (session !== null && session > 0) || bullishFlow;
+
+    const protectionCandidates = [
+      activeBreak?.invalidation,
+      vwVal,
+      n(s5.lastSwingLow),
+      n(s15.lastSwingLow),
+      n(or.low),
+      n(cpr.pivot),
+      n(cpr.bc),
+      sup
+    ].filter(v => v !== null && v < s - minStopGap).sort((a, b) => b - a);
+
+    const basis = vwapPullback && !activeBreak ? 'VWAP_PULLBACK'
+      : activeBreak?.name === 'ORB_HIGH' ? 'ORB_BREAKOUT'
+      : retestConfirmed ? 'RETEST_HOLD'
+      : activeBreak ? 'STRUCTURE_BREAK' : 'WAIT_ANCHOR';
+
+    return {
+      ready: reclaim && momentum,
+      reclaim,
+      breakdown: false,
+      momentum,
+      triggerBasis: basis,
+      anchorName: activeBreak?.name || (vwapPullback ? 'VWAP' : broken[0]?.name || null),
+      anchorLevel: activeBreak?.level ?? (vwapPullback ? vwVal : broken[0]?.level ?? null),
+      invalidationLevel: protectionCandidates[0] ?? sup,
+      extensionPoints: activeBreak ? activeBreak.ext : (broken[0] ? broken[0].ext : null),
+      maxExtensionPoints: maxExt,
+      exhausted,
+      falseBreakGuarded,
+      vwapPullback,
+      reason: falseBreakGuarded
+        ? 'Recent sweep/rejection or bearish momentum; wait for clean bullish acceptance.'
+        : exhausted
+          ? 'Price is overextended above breakout structure; wait for VWAP or support pullback.'
+          : !(reclaim && momentum)
+            ? 'Wait for an anchored structure break or VWAP pullback with momentum confirmation.'
+            : 'Anchored bullish structure confirmed with momentum acceptance.'
+    };
+  }
+
+  // Bearish symmetrical structural anchor evaluation (LONG_PUT / BEAR_PUT_SPREAD)
+  const anchors = [
+    or.available && n(or.low) !== null && n(or.high) !== null && n(or.high) > n(or.low)
+      ? { name: 'ORB_LOW', level: n(or.low), invalidation: n(or.high) } : null,
+    n(s15.lastSwingLow) !== null ? { name: 'SWING_15M_LOW', level: n(s15.lastSwingLow), invalidation: n(s15.lastSwingHigh) } : null,
+    n(s5.lastSwingLow) !== null ? { name: 'SWING_5M_LOW', level: n(s5.lastSwingLow), invalidation: n(s5.lastSwingHigh) } : null,
+    n(prevDay.low) !== null ? { name: 'PDL', level: n(prevDay.low), invalidation: n(prevDay.high) } : null,
+    n(cpr.bc) !== null ? { name: 'CPR_BC', level: n(cpr.bc), invalidation: n(cpr.tc) } : null
+  ].filter(Boolean);
+
+  const broken = anchors
+    .filter(a => s < a.level)
+    .map(a => ({ ...a, ext: round(a.level - s) }))
+    .sort((a, b) => a.ext - b.ext);
+
+  const orbActive = broken.find(a => a.name === 'ORB_LOW' && a.ext <= maxExt) || null;
+  const activeBreak = orbActive || broken.find(a => a.ext <= maxExt) || null;
+  const exhaustedOnly = !activeBreak && broken.length > 0;
+  const retestConfirmed = events.some(e => e?.type === 'RETEST_HELD_BELOW' && n(e.value) !== null && s <= n(e.value) && n(e.value) - s <= maxExt);
+  const sweepRejected = events.some(e => (e?.type === 'LIQUIDITY_SWEEP_LOW' || e?.type === 'BULLISH_REJECTION') && n(e.value) !== null && Math.abs(n(e.value) - s) <= maxExt * 0.6);
+  const counterShortTrend = trend5 !== null && trend5 > 0.15;
+  const falseBreakGuarded = sweepRejected || counterShortTrend || verdict === 'BULLISH';
+
+  const vwapPullback = vw.available && vwVal !== null && s < vwVal &&
+    vwDist !== null && vwDist <= 0 && vwDist >= -0.40 &&
+    (vwSlope === null || vwSlope <= 0) &&
+    trend5 !== null && trend5 < 0 && trend15 !== null && trend15 < 0;
+
+  const overExtendedVwap = vwDist !== null && vwDist < -0.65;
+  const exhausted = (exhaustedOnly && overExtendedVwap) || (activeBreak === null && broken.length > 0 && overExtendedVwap);
+  const breakdown = !exhausted && !falseBreakGuarded && (!!activeBreak || retestConfirmed || vwapPullback);
+  const momentum = (trend5 !== null && trend5 < 0) || (trend15 !== null && trend15 < 0) ||
+    (trend30 !== null && trend30 < 0) || (session !== null && session < 0) || bearishFlow;
+
+  const protectionCandidates = [
+    activeBreak?.invalidation,
+    vwVal,
+    n(s5.lastSwingHigh),
+    n(s15.lastSwingHigh),
+    n(or.high),
+    n(cpr.pivot),
+    n(cpr.tc),
+    res
+  ].filter(v => v !== null && v > s + minStopGap).sort((a, b) => a - b);
+
+  const basis = vwapPullback && !activeBreak ? 'VWAP_PULLBACK'
+    : activeBreak?.name === 'ORB_LOW' ? 'ORB_BREAKDOWN'
+    : retestConfirmed ? 'RETEST_HOLD'
+    : activeBreak ? 'STRUCTURE_BREAK' : 'WAIT_ANCHOR';
+
+  return {
+    ready: breakdown && momentum,
+    reclaim: false,
+    breakdown,
+    momentum,
+    triggerBasis: basis,
+    anchorName: activeBreak?.name || (vwapPullback ? 'VWAP' : broken[0]?.name || null),
+    anchorLevel: activeBreak?.level ?? (vwapPullback ? vwVal : broken[0]?.level ?? null),
+    invalidationLevel: protectionCandidates[0] ?? res,
+    extensionPoints: activeBreak ? activeBreak.ext : (broken[0] ? broken[0].ext : null),
+    maxExtensionPoints: maxExt,
+    exhausted,
+    falseBreakGuarded,
+    vwapPullback,
+    reason: falseBreakGuarded
+      ? 'Recent sweep/rejection or bullish counter-trend; wait for clean bearish acceptance.'
+      : exhausted
+        ? 'Price is overextended below breakdown structure; wait for VWAP or resistance pullback.'
+        : !(breakdown && momentum)
+          ? 'Wait for an anchored structure breakdown or VWAP pullback with negative momentum.'
+          : 'Anchored bearish breakdown confirmed with momentum acceptance.'
+  };
+}
+
+function buildTrigger({ strategy, spot, support, resistance, ceWall, peWall, regime, features, tradeLegs, chartIntelligence = null, setupFeatures = null }) {
   const s = n(spot);
   const sup = n(support);
   const res = n(resistance);
@@ -151,41 +373,61 @@ function buildTrigger({ strategy, spot, support, resistance, ceWall, peWall, reg
     };
   }
 
-  if (strategy === 'BULL_CALL_SPREAD') {
-    const reclaim=s>=res;
-    const momentum=(trend!==null&&trend>0)||(session!==null&&session>0)||bullishFlow;
-    const ready=reclaim&&momentum;
-    return {status:ready?'READY_TO_ENTER':'WAIT_FOR_TRIGGER',trigger:'Wait for resistance reclaim with positive momentum before paying the debit.',reason:ready?'Bullish structure confirmed.':'Debit spread needs breakout confirmation.',evidence:{reclaim,momentum,flow,trend30mPct:trend}};
-  }
-
-  if (strategy === 'BEAR_PUT_SPREAD') {
-    const breakdown=s<=sup;
-    const momentum=(trend!==null&&trend<0)||(session!==null&&session<0)||bearishFlow;
-    const ready=breakdown&&momentum;
-    return {status:ready?'READY_TO_ENTER':'WAIT_FOR_TRIGGER',trigger:'Wait for support break with negative momentum before paying the debit.',reason:ready?'Bearish structure confirmed.':'Debit spread needs breakdown confirmation.',evidence:{breakdown,momentum,flow,trend30mPct:trend}};
-  }
-
-  if (strategy === 'LONG_CALL') {
-    const reclaim = s >= res;
-    const momentum = (trend !== null && trend > 0) || (session !== null && session > 0) || bullishFlow;
-    const ready = reclaim && momentum;
+  if (strategy === 'BULL_CALL_SPREAD' || strategy === 'LONG_CALL') {
+    const ev = structuralAnchorTrigger({ strategy, spot: s, support: sup, resistance: res, features, chartIntelligence, setupFeatures });
     return {
-      status: ready ? 'READY_TO_ENTER' : 'WAIT_FOR_TRIGGER',
-      trigger: 'Wait for spot to reclaim resistance with positive momentum.',
-      reason: ready ? 'Resistance reclaimed with directional confirmation.' : 'Breakout confirmation is still required.',
-      evidence: { reclaim, momentum, flow, trend30mPct: trend }
+      status: ev.ready ? 'READY_TO_ENTER' : 'WAIT_FOR_TRIGGER',
+      invalidationLevel: ev.invalidationLevel,
+      trigger: ev.anchorName
+        ? `Anchored bullish trigger around ${ev.anchorName}${ev.anchorLevel !== null ? ' ' + ev.anchorLevel : ''}.`
+        : (strategy === 'BULL_CALL_SPREAD'
+          ? 'Wait for resistance reclaim with positive momentum before paying the debit.'
+          : 'Wait for spot to reclaim resistance with positive momentum.'),
+      reason: ev.reason,
+      evidence: {
+        reclaim: ev.reclaim,
+        momentum: ev.momentum,
+        flow,
+        trend30mPct: trend,
+        triggerBasis: ev.triggerBasis,
+        anchorName: ev.anchorName,
+        anchorLevel: ev.anchorLevel,
+        invalidationLevel: ev.invalidationLevel,
+        extensionPoints: ev.extensionPoints,
+        maxExtensionPoints: ev.maxExtensionPoints,
+        exhausted: ev.exhausted,
+        falseBreakGuarded: ev.falseBreakGuarded,
+        vwapPullback: ev.vwapPullback
+      }
     };
   }
 
-  if (strategy === 'LONG_PUT') {
-    const breakdown = s <= sup;
-    const momentum = (trend !== null && trend < 0) || (session !== null && session < 0) || bearishFlow;
-    const ready = breakdown && momentum;
+  if (strategy === 'BEAR_PUT_SPREAD' || strategy === 'LONG_PUT') {
+    const ev = structuralAnchorTrigger({ strategy, spot: s, support: sup, resistance: res, features, chartIntelligence, setupFeatures });
     return {
-      status: ready ? 'READY_TO_ENTER' : 'WAIT_FOR_TRIGGER',
-      trigger: 'Wait for spot to break support with negative momentum.',
-      reason: ready ? 'Support broken with directional confirmation.' : 'Breakdown confirmation is still required.',
-      evidence: { breakdown, momentum, flow, trend30mPct: trend }
+      status: ev.ready ? 'READY_TO_ENTER' : 'WAIT_FOR_TRIGGER',
+      invalidationLevel: ev.invalidationLevel,
+      trigger: ev.anchorName
+        ? `Anchored bearish trigger around ${ev.anchorName}${ev.anchorLevel !== null ? ' ' + ev.anchorLevel : ''}.`
+        : (strategy === 'BEAR_PUT_SPREAD'
+          ? 'Wait for support break with negative momentum before paying the debit.'
+          : 'Wait for spot to break support with negative momentum.'),
+      reason: ev.reason,
+      evidence: {
+        breakdown: ev.breakdown,
+        momentum: ev.momentum,
+        flow,
+        trend30mPct: trend,
+        triggerBasis: ev.triggerBasis,
+        anchorName: ev.anchorName,
+        anchorLevel: ev.anchorLevel,
+        invalidationLevel: ev.invalidationLevel,
+        extensionPoints: ev.extensionPoints,
+        maxExtensionPoints: ev.maxExtensionPoints,
+        exhausted: ev.exhausted,
+        falseBreakGuarded: ev.falseBreakGuarded,
+        vwapPullback: ev.vwapPullback
+      }
     };
   }
 
@@ -270,7 +512,8 @@ function calculateValidity(strategy, dte, marketPhase, minutesRemaining = null) 
 function buildEntryPlan(input) {
   const {
     strategy, spot, support, resistance, ceWall, peWall, expectedMove,
-    tradeLegs, regime, features, marketPhase, dte, minutesRemaining
+    tradeLegs, regime, features, marketPhase, dte, minutesRemaining,
+    chartIntelligence = null, setupFeatures = null
   } = input;
 
   if (!strategy || strategy === 'WAIT' || !tradeLegs) {
@@ -283,7 +526,7 @@ function buildEntryPlan(input) {
 
   const trigger = buildTrigger({
     strategy, spot, support, resistance, ceWall, peWall, regime, features,
-    tradeLegs
+    tradeLegs, chartIntelligence, setupFeatures
   });
 
   const premium = buildPremiumZone(strategy, tradeLegs);
@@ -317,9 +560,9 @@ function buildEntryPlan(input) {
   } else if (strategy === 'BEAR_PUT_SPREAD') {
     invalidation.push('Spot reclaims the broken bearish structure');
   } else if (strategy === 'LONG_CALL') {
-    invalidation.push('Spot loses the reclaimed resistance/support structure');
+    invalidation.push(trigger.invalidationLevel ? 'Spot breaks below structural invalidation ' + Math.round(trigger.invalidationLevel) : 'Spot loses the reclaimed resistance/support structure');
   } else if (strategy === 'LONG_PUT') {
-    invalidation.push('Spot reclaims the broken support/resistance structure');
+    invalidation.push(trigger.invalidationLevel ? 'Spot reclaims above structural invalidation ' + Math.round(trigger.invalidationLevel) : 'Spot reclaims the broken support/resistance structure');
   } else if (strategy === 'IRON_CONDOR') {
     invalidation.push('Spot exits the short-strike range with directional flow');
   }
@@ -346,6 +589,7 @@ function buildEntryPlan(input) {
       spot: s,
       support: n(support),
       resistance: n(resistance),
+      invalidationLevel: n(trigger.invalidationLevel),
       expectedMoveLow: n(expectedMove?.low),
       expectedMoveHigh: n(expectedMove?.high),
       regime: regime?.direction || null

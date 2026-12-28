@@ -88,7 +88,7 @@ function replayEvidence(input,{tier='C',reconstructPlans=false,quotes=[],instrum
     const continuity=previous && day(stamp(previous.timestamp))===date && now-stamp(previous.timestamp)<=(simulation.maxGapMs??90000) &&
       priorTiming?.episodeId===timing?.episodeId && priorLeg?.instrumentKey===leg?.instrumentKey && previous.expiry===s.expiry;
     const timingIdentity=timing?.strategy===candidate?.strategy && timing?.contracts?.length===1 && timing.contracts[0]===leg?.instrumentKey;
-    const confirmed=s.shadowTiming?.version==='OPENING_RANGE_SHADOW_V1' && s.shadowTiming.researchOnly===true &&
+    const confirmed=['OPENING_RANGE_SHADOW_V1','OPENING_RANGE_SHADOW_V2','OPENING_RANGE_SHADOW_V3'].includes(s.shadowTiming?.version) && s.shadowTiming.researchOnly===true &&
       timing?.status==='CONFIRMED' && timing.shadowEntryReady===true && timing.reason==='COMPLETED_CANDLE_CROSSING' &&
       typeof timing.episodeId==='string' && timingIdentity && finite(stamp(timing.startedAt)) && stamp(timing.startedAt)<=now &&
       finite(stamp(timing.expiresAt)) && stamp(timing.expiresAt)>now && finite(stamp(timing.candleClosedAt)) && stamp(timing.candleClosedAt)<=now &&

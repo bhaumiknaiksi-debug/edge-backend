@@ -148,21 +148,64 @@ function directionalRisk(strategy, tradeLegs, context) {
   const emHigh = n(context?.expectedMove?.high);
   const peWall = n(context?.peWall);
   const ceWall = n(context?.ceWall);
+  const triggerInv = n(context?.triggerInvalidation);
+  const sf = context?.setupFeatures || null;
+  const ci = context?.chartIntelligence || null;
+  const atr = n(sf?.atr?.value) ?? n(ci?.technicals?.atr);
+  const hasStructure = !!(sf || ci || triggerInv !== null);
+  const minStopGap = atr !== null && atr > 0 ? Math.max(12, Math.min(35, atr * 0.6)) : 15;
 
-  const invalidation = strategy === 'LONG_CALL'
-    ? [support, peWall].filter(v => v !== null && v < spot).sort((a, b) => b - a)[0]
-    : [resistance, ceWall].filter(v => v !== null && v > spot).sort((a, b) => a - b)[0];
+  const cand = (level, basis) => level !== null ? { level, basis: `${basis} ${Math.round(level)}` } : null;
+  const structuralDown = hasStructure ? [
+    cand(triggerInv, 'Structure invalidation'),
+    cand(n(sf?.vwap?.value), 'VWAP'),
+    cand(n(sf?.openingRange?.low), 'ORB low'),
+    cand(n(ci?.structure?.fiveMinute?.lastSwingLow), '5m swing low'),
+    cand(n(ci?.structure?.fifteenMinute?.lastSwingLow), '15m swing low'),
+    cand(n(ci?.cpr?.daily?.pivot), 'CPR pivot'),
+    cand(n(ci?.cpr?.daily?.bc), 'CPR BC'),
+    cand(n(ci?.previousDay?.low), 'PDL')
+  ] : [];
+  const structuralUp = hasStructure ? [
+    cand(triggerInv, 'Structure invalidation'),
+    cand(n(sf?.vwap?.value), 'VWAP'),
+    cand(n(sf?.openingRange?.high), 'ORB high'),
+    cand(n(ci?.structure?.fiveMinute?.lastSwingHigh), '5m swing high'),
+    cand(n(ci?.structure?.fifteenMinute?.lastSwingHigh), '15m swing high'),
+    cand(n(ci?.cpr?.daily?.pivot), 'CPR pivot'),
+    cand(n(ci?.cpr?.daily?.tc), 'CPR TC'),
+    cand(n(ci?.previousDay?.high), 'PDH')
+  ] : [];
 
-  const target1 = strategy === 'LONG_CALL'
-    ? [emHigh, ceWall].filter(v => v !== null && v > spot).sort((a, b) => a - b)[0]
-    : [emLow, peWall].filter(v => v !== null && v < spot).sort((a, b) => b - a)[0];
+  const invDownList = [
+    ...structuralDown.filter(c => c && c.level < spot - minStopGap),
+    cand(support, 'Support'),
+    cand(peWall, 'PE wall')
+  ].filter(c => c && c.level < spot).sort((a, b) => b.level - a.level);
 
-  const target2 = strategy === 'LONG_CALL'
-    ? [emHigh, ceWall].filter(v => v !== null && v > spot).sort((a, b) => b - a)[0]
-    : [emLow, peWall].filter(v => v !== null && v < spot).sort((a, b) => a - b)[0];
+  const invUpList = [
+    ...structuralUp.filter(c => c && c.level > spot + minStopGap),
+    cand(resistance, 'Resistance'),
+    cand(ceWall, 'CE wall')
+  ].filter(c => c && c.level > spot).sort((a, b) => a.level - b.level);
 
-  if (invalidation === undefined || target1 === undefined || target2 === undefined) return null;
+  const chosenInv = strategy === 'LONG_CALL' ? invDownList[0] : invUpList[0];
+  const targetUps = [cand(emHigh, 'EM high'), cand(ceWall, 'CE wall')].filter(c => c && c.level > spot);
+  const targetDowns = [cand(emLow, 'EM low'), cand(peWall, 'PE wall')].filter(c => c && c.level < spot);
 
+  const target1Obj = strategy === 'LONG_CALL'
+    ? targetUps.slice().sort((a, b) => a.level - b.level)[0]
+    : targetDowns.slice().sort((a, b) => b.level - a.level)[0];
+
+  const target2Obj = strategy === 'LONG_CALL'
+    ? targetUps.slice().sort((a, b) => b.level - a.level)[0]
+    : targetDowns.slice().sort((a, b) => a.level - b.level)[0];
+
+  if (!chosenInv || !target1Obj || !target2Obj) return null;
+
+  const invalidation = chosenInv.level;
+  const target1 = target1Obj.level;
+  const target2 = target2Obj.level;
   const stopPremium = Math.max(0.05, entry - delta * Math.abs(spot - invalidation));
   const target1Premium = entry + delta * Math.abs(target1 - spot);
   const target2Premium = Math.max(target1Premium, entry + delta * Math.abs(target2 - spot));
@@ -175,18 +218,21 @@ function directionalRisk(strategy, tradeLegs, context) {
       type: 'PREMIUM',
       value: round(stopPremium),
       rule: 'Exit if option premium reaches the structure-derived stop or the underlying invalidation is breached.',
-      underlying: invalidation
+      underlying: invalidation,
+      basis: chosenInv.basis
     },
     target1: {
       type: 'PREMIUM',
       value: round(target1Premium),
       underlying: target1,
+      basis: target1Obj.basis,
       rule: 'Take partial profit at the first structural objective.'
     },
     target2: {
       type: 'PREMIUM',
       value: round(target2Premium),
       underlying: target2,
+      basis: target2Obj.basis,
       rule: 'Exit remaining position at the second structural objective.'
     },
     rrTarget1: riskPoints > 0 ? round((target1Premium - entry) / riskPoints) : null,
@@ -194,7 +240,7 @@ function directionalRisk(strategy, tradeLegs, context) {
   };
 }
 
-function buildRiskPlan({ strategy, tradeLegs, spot, support, resistance, peWall, ceWall, expectedMove, marketPhase, dte }) {
+function buildRiskPlan({ strategy, tradeLegs, spot, support, resistance, peWall, ceWall, expectedMove, marketPhase, dte, setupFeatures = null, chartIntelligence = null, triggerInvalidation = null }) {
   if (!strategy || strategy === 'WAIT' || !tradeLegs) {
     return {
       status: 'UNAVAILABLE',
@@ -228,7 +274,7 @@ function buildRiskPlan({ strategy, tradeLegs, spot, support, resistance, peWall,
 
   if (strategy === 'LONG_CALL' || strategy === 'LONG_PUT') {
     const plan = directionalRisk(strategy, tradeLegs, {
-      spot, support, resistance, peWall, ceWall, expectedMove
+      spot, support, resistance, peWall, ceWall, expectedMove, setupFeatures, chartIntelligence, triggerInvalidation
     });
     if (!plan) return { status: 'UNAVAILABLE', reason: 'Insufficient structural data for directional risk.' };
     return {

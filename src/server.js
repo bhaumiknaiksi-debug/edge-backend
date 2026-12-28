@@ -773,7 +773,9 @@ function analyse(chain, expiryDate, marketContext = null) {
     features: marketFeatures,
     marketPhase: getMarketPhase(),
     dte,
-    minutesRemaining: getMinutesRemainingIST()
+    minutesRemaining: getMinutesRemainingIST(),
+    chartIntelligence: marketContext?.chartIntelligence || null,
+    setupFeatures: marketContext?.setupFeatures || null
   });
 
   const riskPlan = buildRiskPlan({
@@ -786,7 +788,10 @@ function analyse(chain, expiryDate, marketContext = null) {
     ceWall,
     expectedMove: { points: expectedMovePts, low: emLow, high: emHigh },
     marketPhase: getMarketPhase(),
-    dte
+    dte,
+    setupFeatures: marketContext?.setupFeatures || null,
+    chartIntelligence: marketContext?.chartIntelligence || null,
+    triggerInvalidation: entryPlan?.snapshot?.invalidationLevel ?? null
   });
 
   const managementPlan = buildManagementPlan({
@@ -865,21 +870,28 @@ function analyse(chain, expiryDate, marketContext = null) {
     const entryPrem = parseFloat(tradeLegs.buyLeg.premium);
     const legDelta = tradeLegs.legDelta || 0.5;
     let slPrem, tgtPrem, slBasis, targetBasis;
-    if (strategy === 'LONG_CALL') {
-      // Stop: thesis breaks if spot breaches the PE support wall
-      slBasis = 'PE wall ' + peWall;
-      slPrem = entryPrem - legDelta * Math.max(0, spot - peWall);
-      // Target: nearer of EM high / CE wall above spot
+    if (riskPlan?.status === 'READY' && riskPlan.stop?.value > 0 && riskPlan.target1?.value > 0) {
+      slPrem = riskPlan.stop.value;
+      slBasis = riskPlan.stop.basis || ('Structure ' + Math.round(riskPlan.stop.underlying));
+      tgtPrem = riskPlan.target1.value;
+      targetBasis = riskPlan.target1.basis || ('Structure ' + Math.round(riskPlan.target1.underlying));
+    } else if (strategy === 'LONG_CALL') {
+      const inv = Number.isFinite(entryPlan?.snapshot?.invalidationLevel) && entryPlan.snapshot.invalidationLevel < spot
+        ? entryPlan.snapshot.invalidationLevel : (support.strike < spot ? support.strike : peWall);
+      slBasis = inv === entryPlan?.snapshot?.invalidationLevel ? 'Structure invalidation ' + Math.round(inv)
+        : inv === support.strike ? 'Support ' + support.strike : 'PE wall ' + peWall;
+      slPrem = entryPrem - legDelta * Math.max(0, spot - inv);
       const ups = [{ v: emHigh, l: 'EM high ' + emHigh }, { v: ceWall, l: 'CE wall ' + ceWall }]
         .filter(c => c.v > spot).sort((a, b) => a.v - b.v);
       const tgt = ups[0] || { v: emHigh, l: 'EM high ' + emHigh };
       targetBasis = tgt.l;
       tgtPrem = entryPrem + legDelta * Math.max(0, tgt.v - spot);
     } else {
-      // Stop: thesis breaks if spot breaches the CE resistance wall
-      slBasis = 'CE wall ' + ceWall;
-      slPrem = entryPrem - legDelta * Math.max(0, ceWall - spot);
-      // Target: nearer of EM low / PE wall below spot
+      const inv = Number.isFinite(entryPlan?.snapshot?.invalidationLevel) && entryPlan.snapshot.invalidationLevel > spot
+        ? entryPlan.snapshot.invalidationLevel : (resistance.strike > spot ? resistance.strike : ceWall);
+      slBasis = inv === entryPlan?.snapshot?.invalidationLevel ? 'Structure invalidation ' + Math.round(inv)
+        : inv === resistance.strike ? 'Resistance ' + resistance.strike : 'CE wall ' + ceWall;
+      slPrem = entryPrem - legDelta * Math.max(0, inv - spot);
       const downs = [{ v: emLow, l: 'EM low ' + emLow }, { v: peWall, l: 'PE wall ' + peWall }]
         .filter(c => c.v < spot).sort((a, b) => b.v - a.v);
       const tgt = downs[0] || { v: emLow, l: 'EM low ' + emLow };
@@ -1209,7 +1221,11 @@ async function poll() {
       void opportunityResearch.observe(result,{lotSize:NIFTY_LOT_SIZE,budget:ledger.snapshot(),observedAt:Date.now()});
       // Independent, opt-in research. Fetches 1m index candles AFTER the decision is committed;
       // never blocks signal/strike selection, publishing, ledger or paper execution.
-      void opportunityResearch.observeTiming(result,{marketContext,lotSize:NIFTY_LOT_SIZE,observedAt:Date.now()});
+      const timingPromise = opportunityResearch.observeTiming(result,{marketContext,lotSize:NIFTY_LOT_SIZE,observedAt:Date.now()});
+      if (result?.market?.phase === 'OPEN') {
+        void timingPromise.then(() => sandboxExecution.tick()).catch(() => {});
+        if (result.decision?.orchestration?.status === 'READY_TO_EXECUTE') void sandboxExecution.tick().catch(() => {});
+      }
       lastFetchTime = Date.now();
       // Presentation-only alert producer. Never affects signal generation, evidence or trade gates.
       edgeWebPush.onSuccessfulPoll(result);
