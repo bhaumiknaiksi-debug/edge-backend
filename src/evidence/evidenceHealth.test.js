@@ -31,4 +31,24 @@ const researchFailed=buildEvidenceHealth({rows,storage:{durable:true},researchHa
 assert(researchFailed.issues.includes('RESEARCH_HARVESTER_ERROR'));
 assert.equal(sparse.counterScope,'LOADED_WORKING_SET');
 assert.equal(sparse.continuousCollectionVerified,false);
+// Off-hours cold-start CLOSED polls must not register today as an active no-trade session before open.
+const offHours=[
+  {id:'prev',recordType:'POLL_SNAPSHOT',marketPhase:'OPEN',timestamp:'2026-12-28T04:00:00.000Z',strategy:'WAIT',orchestrationStatus:'NO_TRADE'},
+  {id:'cold',recordType:'POLL_SNAPSHOT',marketPhase:'CLOSED',timestamp:'2026-12-28T22:47:30.000Z',strategy:'LONG_CALL',orchestrationStatus:'MARKET_CLOSED'}
+];
+const preOpenHealth=buildEvidenceHealth({rows:offHours,storage:{durable:true},now:new Date('2026-12-28T22:50:00.000Z')});
+assert.equal(preOpenHealth.today.date,'2026-12-29');
+assert.equal(preOpenHealth.today.polls,0);
+assert.equal(preOpenHealth.today.noTradeDay,false);
+assert.equal(preOpenHealth.healthy,true);
+// Memory working-set eviction must not trigger MISSING_SESSIONS if Postgres persistedSessionDates covers intermediate sessions.
+const evicted=[
+  {id:'dec23',recordType:'POLL_SNAPSHOT',marketPhase:'OPEN',timestamp:'2026-12-23T04:00:00.000Z',strategy:'WAIT',orchestrationStatus:'NO_TRADE'}
+];
+const recoveredHealth=buildEvidenceHealth({rows:evicted,storage:{durable:true},persistedSessionDates:['2026-12-23','2026-12-24','2026-12-28'],now:new Date('2026-12-28T22:50:00.000Z')});
+assert.deepEqual(recoveredHealth.missingSessions,[]);
+assert.equal(recoveredHealth.healthy,true);
+// 2027 holiday awareness
+assert.equal(isTradingDay('2027-01-26'),false);
+assert.equal(isTradingDay('2027-01-01'),true);
 console.log('evidenceHealth tests passed');

@@ -43,5 +43,14 @@ const records=Array.from({length:5},(_,i)=>({id:'poll-'+i,recordType:'OPPORTUNIT
   const r=failing.status().sourceReads;
   {assert.equal(r.full,2,'downloads before a failure are still counted');assert.equal(r.failed,2);assert.equal(r.total,0);assert.equal(r.payloadBytesFetched,8192);assert.equal(r.lastError,'REPORT_LEDGER_UNAVAILABLE');}
  }
+ {
+  let calls=0;
+  const backoff=createOpportunityResearch({pool:{},enabled:true,store:{async append(){return true;}},ownerToken:OWNER,token:'t',
+   dependencies:{now:()=>BASE,load:async()=>{calls++;throw Error('REPORT_SOURCE_LIMIT');}}});
+  backoff.start();
+  await new Promise(r=>setTimeout(r,20));
+  backoff.stop();
+  assert.equal(calls,1,'start cycle must abort remaining harvesters in the cycle on source failure instead of 4x hammering DB');
+ }
  console.log('Opportunity service/census PASS: private HTTP report, all-candidate outcome collection, loss inclusion, static CSP, sanitized status and unchanged decisions');
 })().catch(e=>{console.error(e);process.exitCode=1;});

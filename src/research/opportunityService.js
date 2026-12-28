@@ -244,7 +244,19 @@ function createOpportunityResearch({pool,store,ownerToken,token,enabled=true,dep
   finally{labHarvestRunning=false;}
   return {...statusOut,running:false};
  }
- const cycle=async()=>{await run();await runQuickExit();await runTriggeredExitV2();await runTimingLabOutcomes();};
+ let cycleFailures=0,nextCycleAt=0;
+ const cycle=async()=>{
+  if(now()<nextCycleAt)return;
+  const failsBefore=status.sourceReads.failed;
+  await run();
+  if(status.sourceReads.failed>failsBefore){
+   cycleFailures++;
+   nextCycleAt=now()+Math.min(15*60000,60000*(2**Math.min(cycleFailures-1,4)));
+   return;
+  }
+  cycleFailures=0;nextCycleAt=0;
+  await runQuickExit();await runTriggeredExitV2();await runTimingLabOutcomes();
+ };
  function start(){if(!enabled||timer)return;stopped=false;timer=setInterval(()=>{void cycle();},60000);timer.unref?.();void cycle();}
  function stop(){autopilotBatch=null;stopped=true;if(timer)clearInterval(timer);timer=null;}
  function routes(app){

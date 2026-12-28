@@ -72,6 +72,22 @@ const {loadOpportunitySource,projectRecord}=require('./opportunitySource');
   const after=await loadOpportunitySource(pool,loaded);
   assert.equal(after.records.length,31);assert.ok(after.source.retainedBytes<32*1024*1024);
   assert.equal(after.source.retainedBytes,(await loadOpportunitySource(pool)).source.retainedBytes,'same size accounting as a full read');
+  // Archives exceeding 32 MiB retain newest bounded window instead of failing indefinitely, and increment without full reload.
+  dataset.push(big('over1',1),big('over2',1),big('over3',1));
+  await assert.rejects(()=>loadOpportunitySource(pool,null,{strictLimit:true}),/REPORT_SOURCE_LIMIT/);
+  const windowed=await loadOpportunitySource(pool);
+  assert.equal(windowed.source.scope,'WINDOWED_LATEST');
+  assert.equal(windowed.source.completeRead,false);
+  assert.equal(windowed.source.windowed,true);
+  assert.ok(windowed.source.retainedBytes<=32*1024*1024);
+  assert.equal(windowed.records.at(-1).id,'over3','newest records are always kept');
+  dataset.push(big('over4',1));payloadBytes=0;
+  const incWindowed=await loadOpportunitySource(pool,windowed);
+  assert.equal(incWindowed.source.incrementalRead,true);
+  assert.equal(incWindowed.source.scope,'WINDOWED_LATEST');
+  assert.ok(incWindowed.source.retainedBytes<=32*1024*1024);
+  assert.equal(incWindowed.records.at(-1).id,'over4');
+  assert.equal(payloadBytes,bytes([dataset.at(-1)]),'windowed incremental read downloads only newest row');
  }
  client.query=async sql=>{if(sql.startsWith('SELECT count'))return {rows:[{n:1}]};if(sql.includes('FROM edge_evidence'))return {rows:[{record_key:'x',recorded_at:'2026-10-28T04:30:00Z',seq:'1',payload_gzip:Buffer.from('invalid')}]};if(sql==='ROLLBACK')rollback=true;return {rows:[]};};
  await assert.rejects(()=>loadOpportunitySource(pool));assert.equal(rollback,true);

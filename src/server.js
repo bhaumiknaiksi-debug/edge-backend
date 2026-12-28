@@ -138,7 +138,7 @@ let lastError = null;
 const HISTORY_LIMIT = 500;
 const history = [];
 // The full archive remains in Postgres; a small restored working set prevents heap exhaustion.
-const EVIDENCE_LIMIT = Math.max(50,Math.min(500,Number.parseInt(process.env.EDGE_EVIDENCE_MEMORY_LIMIT||'100',10)||100));
+const EVIDENCE_LIMIT = Math.max(50,Math.min(2000,Number.parseInt(process.env.EDGE_EVIDENCE_MEMORY_LIMIT||'250',10)||250));
 const LIGHTWEIGHT_EVIDENCE = process.env.EDGE_EVIDENCE_MODE === 'lightweight';
 const localEvidenceStore = createEvidenceStore({ limit: EVIDENCE_LIMIT });
 const evidenceStore = dataPool ? createPostgresEvidenceStore({pool:dataPool,limit:EVIDENCE_LIMIT}) : localEvidenceStore;
@@ -155,11 +155,7 @@ opportunityResearch.routes(app);
 // --- Market hours ---
 // NSE F&O regular market: 09:15-15:40 IST; F&O pre-open: 09:00-09:15 IST.
 // Holiday list is for the 2026 F&O calendar published by NSE.
-const NSE_FO_HOLIDAYS_2026 = new Set([
-  '2026-01-26','2026-03-03','2026-03-26','2026-03-31','2026-04-03',
-  '2026-04-14','2026-05-01','2026-05-28','2026-06-26','2026-09-14',
-  '2026-10-02','2026-10-20','2026-11-10','2026-11-24','2026-12-25'
-]);
+const { DEFAULT_NSE_HOLIDAYS: NSE_FO_HOLIDAYS_2026, calendarDteIST } = require('./health/marketClock');
 
 function getMarketPhase() {
   const now = new Date();
@@ -461,7 +457,7 @@ function analyse(chain, expiryDate, marketContext = null) {
   const preliminaryExpectedMove = atm.ceLTP + atm.peLTP;
   const volatility = buildVolatilityContext({
     avgIV: nearAtmIV, atm, spot,
-    dte: Math.max(1, Math.ceil((new Date(expiryDate) - new Date()) / (1000*60*60*24))),
+    dte: Math.max(1, calendarDteIST(expiryDate) ?? 1),
     indiaVix: marketContext?.indiaVix ?? null,
     expectedMovePoints: preliminaryExpectedMove
   });
@@ -685,9 +681,7 @@ function analyse(chain, expiryDate, marketContext = null) {
   if (parseFloat(distToResistance) < 0.5) warnings.push('Near resistance - avoid fresh longs');
 
   // DTE
-  const today = new Date();
-  const expiry = new Date(expiryDate);
-  const dte = Math.ceil((expiry - today) / (1000 * 60 * 60 * 24));
+  const dte = calendarDteIST(expiryDate) ?? 0;
 
   // Max pain advisory
   const spotToMaxPain = Math.abs(spot - maxPain) / spot * 100;
@@ -1164,44 +1158,47 @@ async function poll() {
       evidenceSnapshot.evidenceKey = evidenceKey(evidenceSnapshot);
       evidenceSnapshot.setupFeatureTags = setupFeatureTags(evidenceSnapshot);
       evidenceSnapshot.setupEvidenceKey = setupEvidenceKey(evidenceSnapshot);
-      const decisionFingerprint = signalFingerprint(evidenceSnapshot);
-      const changed = decisionFingerprint !== lastDecisionFingerprint;
-      // Opt-in: persist only changes in research state; never erase the full historical archive.
-      // Signal generation above this block, READY decisions and notifications remain untouched.
-      const observed = LIGHTWEIGHT_EVIDENCE ? {
-        id:evidenceSnapshot.id,recordType:'POLL_SNAPSHOT',timestamp:evidenceSnapshot.timestamp,
-        spot:evidenceSnapshot.spot,expiry:evidenceSnapshot.expiry,strategy:evidenceSnapshot.strategy,
-        tradeLegs:evidenceSnapshot.tradeLegs,regime:evidenceSnapshot.regime,
-        orchestration:evidenceSnapshot.orchestration,orchestrationStatus:evidenceSnapshot.orchestrationStatus,
-        entry:evidenceSnapshot.entry,entryStatus:evidenceSnapshot.entryStatus,
-        risk:evidenceSnapshot.risk,signalTier:evidenceSnapshot.signalTier,ruleSpec:evidenceSnapshot.ruleSpec,
-        readinessView:evidenceSnapshot.readinessView,shadowTiming:evidenceSnapshot.shadowTiming,
-        chartIntelligence:evidenceSnapshot.chartIntelligence && {
-          verdict:evidenceSnapshot.chartIntelligence.verdict,
-          previousDay:evidenceSnapshot.chartIntelligence.previousDay,
-          structure:evidenceSnapshot.chartIntelligence.structure
-        },
-        researchCandidatePlans:evidenceSnapshot.researchCandidatePlans && {
-          version:evidenceSnapshot.researchCandidatePlans.version,
-          plans:Object.fromEntries(Object.entries(evidenceSnapshot.researchCandidatePlans.plans||{}).map(
-            ([tier,plan])=>[tier,{strategy:plan.strategy,available:plan.available,legs:plan.legs}]))
+      const isLiveOpenPoll = result?.market?.phase === 'OPEN';
+      if (isLiveOpenPoll) {
+        const decisionFingerprint = signalFingerprint(evidenceSnapshot);
+        const changed = decisionFingerprint !== lastDecisionFingerprint;
+        // Opt-in: persist only changes in research state; never erase the full historical archive.
+        // Signal generation above this block, READY decisions and notifications remain untouched.
+        const observed = LIGHTWEIGHT_EVIDENCE ? {
+          id:evidenceSnapshot.id,recordType:'POLL_SNAPSHOT',timestamp:evidenceSnapshot.timestamp,
+          spot:evidenceSnapshot.spot,expiry:evidenceSnapshot.expiry,strategy:evidenceSnapshot.strategy,
+          tradeLegs:evidenceSnapshot.tradeLegs,regime:evidenceSnapshot.regime,
+          orchestration:evidenceSnapshot.orchestration,orchestrationStatus:evidenceSnapshot.orchestrationStatus,
+          entry:evidenceSnapshot.entry,entryStatus:evidenceSnapshot.entryStatus,
+          risk:evidenceSnapshot.risk,signalTier:evidenceSnapshot.signalTier,ruleSpec:evidenceSnapshot.ruleSpec,
+          readinessView:evidenceSnapshot.readinessView,shadowTiming:evidenceSnapshot.shadowTiming,
+          chartIntelligence:evidenceSnapshot.chartIntelligence && {
+            verdict:evidenceSnapshot.chartIntelligence.verdict,
+            previousDay:evidenceSnapshot.chartIntelligence.previousDay,
+            structure:evidenceSnapshot.chartIntelligence.structure
+          },
+          researchCandidatePlans:evidenceSnapshot.researchCandidatePlans && {
+            version:evidenceSnapshot.researchCandidatePlans.version,
+            plans:Object.fromEntries(Object.entries(evidenceSnapshot.researchCandidatePlans.plans||{}).map(
+              ([tier,plan])=>[tier,{strategy:plan.strategy,available:plan.available,legs:plan.legs}]))
+          }
+        } : evidenceSnapshot;
+        let saved=true;
+        if (!LIGHTWEIGHT_EVIDENCE || changed) {
+          saved=await evidenceStore.append(observed);
+          if (!saved && !LIGHTWEIGHT_EVIDENCE) throw new Error('EVIDENCE_STORE_APPEND_FAILED');
+          if (saved) {
+            evidenceSnapshots.push(observed);
+            if (evidenceSnapshots.length > EVIDENCE_LIMIT) evidenceSnapshots.shift();
+          } else console.error('[evidence] optional lightweight append failed; live decision preserved');
         }
-      } : evidenceSnapshot;
-      let saved=true;
-      if (!LIGHTWEIGHT_EVIDENCE || changed) {
-        saved=await evidenceStore.append(observed);
-        if (!saved && !LIGHTWEIGHT_EVIDENCE) throw new Error('EVIDENCE_STORE_APPEND_FAILED');
-        if (saved) {
-          evidenceSnapshots.push(observed);
-          if (evidenceSnapshots.length > EVIDENCE_LIMIT) evidenceSnapshots.shift();
-        } else console.error('[evidence] optional lightweight append failed; live decision preserved');
-      }
-      if (changed && saved) {
-        const transition = { ...observed, id: observed.id + '|TRANSITION', recordType: 'DECISION_TRANSITION' };
-        const savedTransition=await evidenceStore.append(transition);
-        if (!savedTransition && !LIGHTWEIGHT_EVIDENCE) throw new Error('EVIDENCE_TRANSITION_APPEND_FAILED');
-        if (savedTransition) lastDecisionFingerprint = decisionFingerprint;
-        else console.error('[evidence] optional transition append failed; live decision preserved');
+        if (changed && saved) {
+          const transition = { ...observed, id: observed.id + '|TRANSITION', recordType: 'DECISION_TRANSITION' };
+          const savedTransition=await evidenceStore.append(transition);
+          if (!savedTransition && !LIGHTWEIGHT_EVIDENCE) throw new Error('EVIDENCE_TRANSITION_APPEND_FAILED');
+          if (savedTransition) lastDecisionFingerprint = decisionFingerprint;
+          else console.error('[evidence] optional transition append failed; live decision preserved');
+        }
       }
       if (analysedEpoch !== ledgerEpoch) throw new Error('LEDGER_CHANGED_DURING_PERSISTENCE');
       lastResult = result;

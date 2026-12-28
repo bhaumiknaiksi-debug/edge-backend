@@ -6,11 +6,35 @@ function createPostgresEvidenceStore({ pool, limit = 10000 }) {
   function key(r) { return crypto.createHash('sha256').update(String(r.recordType || '') + '|' + (r.id || JSON.stringify(r))).digest('hex'); }
   async function load() {
     try {
-      const result = await pool.query('SELECT payload_gzip FROM edge_evidence_v1 ORDER BY recorded_at DESC, record_key DESC LIMIT $1', [limit]);
+      const snapshotBudget = Math.max(25, Math.min(limit, Math.floor(limit / 2)));
+      const result = await pool.query(
+        'SELECT payload_gzip FROM edge_evidence_v1 WHERE record_key IN (' +
+        'SELECT record_key FROM (' +
+        '(SELECT record_key FROM edge_evidence_v1 ORDER BY recorded_at DESC, record_key DESC LIMIT $1) ' +
+        'UNION ' +
+        '(SELECT record_key FROM edge_evidence_v1 WHERE record_type = \'POLL_SNAPSHOT\' ORDER BY recorded_at DESC, record_key DESC LIMIT $2)' +
+        ') keys) ORDER BY recorded_at DESC, record_key DESC LIMIT $3',
+        [limit, snapshotBudget, limit]
+      );
       const rows = result.rows.map(r => JSON.parse(zlib.gunzipSync(r.payload_gzip).toString('utf8'))).reverse();
       restoredRecords = rows.length; writeError = null;
       return rows;
     } catch (e) { writeError = 'DATABASE_RESTORE_FAILED'; throw e; }
+  }
+  async function sessionDates(lookbackDays = 30) {
+    try {
+      const days = Math.max(1, Math.min(365, Math.floor(Number(lookbackDays) || 30)));
+      const res = await pool.query(
+        "SELECT DISTINCT to_char((recorded_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS session_date " +
+        "FROM edge_evidence_v1 WHERE record_type = 'POLL_SNAPSHOT' " +
+        "AND (recorded_at AT TIME ZONE 'Asia/Kolkata')::time >= '09:15:00'::time " +
+        "AND (recorded_at AT TIME ZONE 'Asia/Kolkata')::time < '15:45:00'::time " +
+        "AND recorded_at >= NOW() - make_interval(days => $1) ORDER BY session_date ASC",
+        [days]
+      );
+      const dates = (res?.rows || []).map(r => r?.session_date).filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+      return dates.length ? dates : null;
+    } catch (_) { return null; }
   }
   async function append(record) {
     try {
@@ -40,6 +64,6 @@ function createPostgresEvidenceStore({ pool, limit = 10000 }) {
     lastVerification = result;
     return { ...result };
   }
-  return { load, append, verify, status: () => ({ provider:'POSTGRES', durable:true, writeError, lastPersistedAt, restoredRecords, lastVerification:lastVerification && {...lastVerification}, memoryLimit:limit, retention:'All persisted records retained; latest records loaded for analysis' }) };
+  return { load, append, verify, sessionDates, status: () => ({ provider:'POSTGRES', durable:true, writeError, lastPersistedAt, restoredRecords, lastVerification:lastVerification && {...lastVerification}, memoryLimit:limit, retention:'All persisted records retained; latest balanced records loaded for analysis' }) };
 }
 module.exports = { createPostgresEvidenceStore };
