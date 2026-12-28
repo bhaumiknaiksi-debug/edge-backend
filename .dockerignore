@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+fixtures
+docs
+*.md
+*.log
+.env
+.env.*
+src/**/*.test.js

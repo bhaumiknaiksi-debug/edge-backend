@@ -44,7 +44,7 @@ jobs:
         if: steps.session.outputs.active == 'true'
         shell: bash
         env:
-          EDGE_URL: https://edge-backend-r1ng.onrender.com
+          EDGE_URL: ${{ vars.EDGE_BACKEND_URL || 'https://edge-backend-r1ng.onrender.com' }}
         run: |
           set -euo pipefail
 
@@ -69,7 +69,7 @@ jobs:
         if: steps.session.outputs.active == 'true' && steps.session.outputs.ist_time >= '1540'
         shell: bash
         env:
-          EDGE_URL: https://edge-backend-r1ng.onrender.com
+          EDGE_URL: ${{ vars.EDGE_BACKEND_URL || 'https://edge-backend-r1ng.onrender.com' }}
         run: |
           set -euo pipefail
 

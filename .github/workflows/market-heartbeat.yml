@@ -22,7 +22,7 @@ jobs:
       - name: Check only during Indian trading hours
         shell: bash
         env:
-          EDGE_MARKET_STATUS_URL: https://edge-backend-r1ng.onrender.com/api/v1/market/status
+          EDGE_MARKET_STATUS_URL: ${{ format('{0}/api/v1/market/status', vars.EDGE_BACKEND_URL || 'https://edge-backend-r1ng.onrender.com') }}
         run: |
           set -euo pipefail
           weekday=$(TZ=Asia/Kolkata date +%u)

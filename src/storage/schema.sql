@@ -32,3 +32,4 @@ CREATE TABLE IF NOT EXISTS edge_trade_snapshot_matches_v1 (
  details jsonb NOT NULL,
  updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS edge_evidence_v1_type_recorded_idx ON edge_evidence_v1(record_type, recorded_at DESC, record_key DESC);

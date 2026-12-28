@@ -26,7 +26,7 @@ const { buildVolatilityContext } = require('./engine/volatilityEngine');
 const { evidenceKey } = require('./evidence/evidenceEngine');
 const { buildRuleSpec } = require('./evidence/signalRecording');
 const { createDecisionRecorder } = require('./evidence/decisionRecorder');
-const { createDatabase } = require('./storage/database');
+const { createDatabase, pingDatabase, withDbRetry, ensureRuntimeIndexes } = require('./storage/database');
 const { createShadowEvents, quotesFromChain } = require('./evidence/shadowEvents');
 const { createPostgresEvidenceStore } = require('./evidence/postgresEvidenceStore');
 const { createLedger } = require('./trading/ledger');
@@ -186,8 +186,9 @@ function getMarketPhase() {
   return 'CLOSED';
 }
 
-function isTradingDay(time) {
-  const ist = new Date(time + 19800000);
+function isTradingDay(time = Date.now()) {
+  const ms = Number(time);
+  const ist = new Date((Number.isFinite(ms) ? ms : Date.now()) + 19800000);
   return ist.getUTCDay() !== 0 && ist.getUTCDay() !== 6 && !NSE_FO_HOLIDAYS_2026.has(ist.toISOString().slice(0, 10));
 }
 
@@ -1240,7 +1241,7 @@ async function poll() {
     backoffMs = Math.min(backoffMs * 2, 300000);
     console.error('[poll error]', err.message, '- next in', backoffMs / 1000, 's');
   }
-  pollTimer = setTimeout(poll, backoffMs);
+  if (!shuttingDown) pollTimer = setTimeout(poll, backoffMs);
 }
 
 // --- HTTP routes ---
@@ -1248,6 +1249,39 @@ app.get('/', (req, res) => {
   res.json({ status: 'EDGE online',
     phase: getMarketPhase(), lastFetch: lastFetchTime,
     errors: fetchErrorCount, tokenExpired, lastError });
+});
+
+app.get('/healthz', (req, res) => {
+  const ok = !shuttingDown;
+  res.status(ok ? 200 : 503).json({
+    ok,
+    service: 'edge-backend',
+    status: shuttingDown ? 'shutting_down' : 'alive',
+    uptimeSec: Math.round(process.uptime()),
+    phase: getMarketPhase(),
+    shuttingDown,
+    serverTime: new Date().toISOString()
+  });
+});
+
+app.get('/readyz', async (req, res) => {
+  const db = dataPool ? await pingDatabase(dataPool) : { configured: false, ok: false };
+  const ready = !shuttingDown && evidenceInitialized && (!dataPool || db.ok === true);
+  res.status(ready ? 200 : 503).json({
+    ok: ready,
+    ready,
+    phase: getMarketPhase(),
+    marketOpen: isTradingDay(Date.now()) && getMarketPhase() === 'OPEN',
+    evidenceInitialized,
+    postgres: db,
+    upstoxConfigured: Boolean(UPSTOX_TOKEN),
+    tokenExpired,
+    lastFetch: lastFetchTime,
+    liveDataFresh: isLiveDataFresh(lastFetchTime),
+    fetchErrorCount,
+    uptimeSec: Math.round(process.uptime()),
+    serverTime: new Date().toISOString()
+  });
 });
 
 const dataHandler = (req, res) => {
@@ -1379,10 +1413,11 @@ async function restoreEvidenceArchive() {
   if (dataPool) {
     // Avoid decompressing the same archive twice at startup.
     // Import existing local observations without duplicating already persisted IDs.
+    await ensureRuntimeIndexes(dataPool);
     for(const row of localEvidenceStore.load()) {
-      if(!await evidenceStore.append(row)) throw new Error('EVIDENCE_MIGRATION_FAILED');
+      if(!await withDbRetry(() => evidenceStore.append(row))) throw new Error('EVIDENCE_MIGRATION_FAILED');
     }
-    const merged=await evidenceStore.load();
+    const merged=await withDbRetry(() => evidenceStore.load());
     evidenceSnapshots.splice(0,evidenceSnapshots.length,...merged);
     console.log('[evidence postgres] restored',merged.length,'records');
     return;
@@ -1417,14 +1452,19 @@ let shuttingDown = false;
 async function gracefulShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   edgeTelegram.stop();
   sandboxExecution.stop();
   keepAlive.stop();
   opportunityResearch.stop();
-  console.log('[shutdown]', signal, '- checkpointing evidence');
+  console.log('[shutdown]', signal, '- checkpointing and draining connections');
   try { if (!dataPool) await evidenceArchive.backup(evidenceSnapshots); } catch (err) { console.error('[evidence archive] shutdown backup failed:', err.message); }
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 10000).unref();
+  const closePool = async () => {
+    try { if (dataPool && typeof dataPool.end === 'function') await dataPool.end(); }
+    catch (_) {}
+  };
+  server.close(async () => { await closePool(); process.exit(0); });
+  setTimeout(async () => { await closePool(); process.exit(0); }, 10000).unref();
 }
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
