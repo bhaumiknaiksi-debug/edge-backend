@@ -100,14 +100,20 @@ console.log('Additional horizons, quote age, equality, revision and session-boun
  for(let n=t+30000;n<t+FIVE;n+=30000)await first.observe({now:n,source:source(t-FIVE,100),candidates,quotes});
  const confirmation=await first.observe({now:t+FIVE,source:source(t,115),candidates,quotes});
  const second=createShadowEvents({pool,enabled:true});
- const restored=await second.observe({now:t+FIVE+30000,source:source(t,115),candidates:{plans:{C:candidate('replacement')}},quotes});
- assert.equal(restored.events[0].id,confirmation.events[0].id);
- assert.equal(restored.events[0].contracts[2].legs[0].instrumentKey,'original');
- assert.ok(restored.events[0].contracts[2].replacedAt);
- const recent=await second.recent();assert.equal(recent.events.length,1);assert.equal(recent.executionAllowed,false);
- assert.equal(recent.events[0].contracts[2].sampleCount,2);
- assert.equal('samples' in recent.events[0].contracts[2],false);
- console.log('Persistence adapter PASS: committed event restored by new tracker instance and report retains original contract');
+  const restored=await second.observe({now:t+FIVE+30000,source:source(t,115),candidates:{plans:{C:candidate('replacement')}},quotes});
+  assert.equal(restored.events[0].id,confirmation.events[0].id);
+  assert.equal(restored.events[0].contracts[2].legs[0].instrumentKey,'original');
+  assert.ok(restored.events[0].contracts[2].replacedAt);
+  const recent=await second.recent();assert.equal(recent.events.length,1);assert.equal(recent.executionAllowed,false);
+  assert.equal(recent.events[0].contracts[2].sampleCount,2);
+  assert.equal('samples' in recent.events[0].contracts[2],false);
+  // Idle closed-session guard: once closed events finish, subsequent CLOSED polls skip Postgres locks.
+  for(const e of db.events.values())e.complete=true;
+  const closedFirst=await second.observe({now:t+60*60000,marketPhase:'CLOSED',source:source(t,115),candidates,quotes});
+  assert.equal(closedFirst.status,'RECORDED');
+  const closedSecond=await second.observe({now:t+61*60000,marketPhase:'CLOSED',source:source(t,115),candidates,quotes});
+  assert.equal(closedSecond.status,'CLOSED_IDLE');
+  console.log('Persistence adapter PASS: committed event restored by new tracker instance, CLOSED_IDLE skips DB locks, and report retains original contract');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 const versioned=advance({cursor,now:t+FIVE,source:source(t,115),candidates,quotes,ruleSpec:{version:'TEST',implementationHash:'original'}});
 assert.equal(versioned.events[0].ruleSpec.implementationHash,'original');

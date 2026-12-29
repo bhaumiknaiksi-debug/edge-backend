@@ -1,0 +1,12 @@
+# Deploy free with: npx wrangler deploy -c wrangler.keepalive.toml
+# Cron runs every 4 minutes during UTC 03:00-10:59 Mon-Fri (covers 08:30-16:29 IST)
+# Strictly within Cloudflare Workers Free plan (100,000 req/day, up to 3 cron triggers, $0/month)
+name = "edge-zero-cost-keepalive"
+main = "cloudflare-keepalive-worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["*/4 3-10 * * 1-5"]
+
+[vars]
+EDGE_BACKEND_URL = "https://edge-backend-r1ng.onrender.com"

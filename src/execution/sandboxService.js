@@ -53,10 +53,12 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
   const readGraceMs=Number.isFinite(dependencies.readGraceMs)?dependencies.readGraceMs:60000;
   // While flat and either disarmed or outside the session, broker reads run every idleTickMs instead of every tick; still inside the 10s
   // reconciliation freshness that ARM requires.
-  const idleTickMs=Number.isFinite(dependencies.idleTickMs)?dependencies.idleTickMs:5000;
+  const hasExplicitIdleMs=Number.isFinite(dependencies.idleTickMs);
+  const idleTickMs=hasExplicitIdleMs?dependencies.idleTickMs:5000;
+  const offSessionIdleMs=hasExplicitIdleMs?idleTickMs:Math.max(idleTickMs,Number(env.EDGE_SANDBOX_OFF_SESSION_IDLE_MS)||30*60000);
   // The sandbox positions endpoint answers 404; after one, it is only re-probed every positionsRetryMs.
   const positionsRetryMs=Number.isFinite(dependencies.positionsRetryMs)?dependencies.positionsRetryMs:300000;
-  let readFailingSince=null,lastReadFailure=null,lastCompletedAt=null,positionsMissingUntil=0;
+  let readFailingSince=null,lastReadFailure=null,lastCompletedAt=null,positionsMissingUntil=0,lastIdleSnapshot=null;
   const iso=t=>t===null?null:new Date(t).toISOString();
   // Keep the last failure visible after recovery, without exposing exception messages, tokens or payloads.
   let lastFailureDiagnostic=null, failureFingerprint=null;
@@ -121,10 +123,16 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
     if(reason||running||stopped)return publicStatus();running=true;
     let stage='IDLE_STATE_READ';
     try{
-      if(!force&&idleTickMs>0&&lastCompletedAt!==null&&now()-lastCompletedAt<idleTickMs){
+      const inSession=engine.inSession(now());
+      const throttleMs=inSession?idleTickMs:offSessionIdleMs;
+      if(!force&&throttleMs>0&&lastCompletedAt!==null&&now()-lastCompletedAt<throttleMs){
+        if(!inSession&&!hasExplicitIdleMs&&lastIdleSnapshot?.flat)return publicStatus();
         const idle=await store.read().catch(()=>null);
         // Auto-arm leaves the book armed overnight and at weekends, so outside the session it idles too.
-        if(idle&&(!idle.armed||!engine.inSession(now()))&&flat(idle))return publicStatus();
+        if(idle){
+          lastIdleSnapshot={armed:!!idle.armed,flat:flat(idle)};
+          if((!idle.armed||!inSession)&&lastIdleSnapshot.flat)return publicStatus();
+        }
       }
       tickCount++;lastTickStartedAt=new Date(now()).toISOString();
       stage='ACQUIRE_LEASE';
@@ -183,6 +191,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
         return engine.claim(s,now(),(!monthlyEnabled||guardian?.ok&&freshGuardian(s,now()))&&(!pending||currentAllowed(pending,{...context(),quotes},now(),s.policy)));
       },{guardianSnapshot:monthlyEnabled});
       stage='STATE_NOTIFICATION';
+      lastIdleSnapshot={armed:!!prepared.state.armed,flat:flat(prepared.state)};
       positionBasis=prepared.state.positionBasis;limitMode=prepared.state.policy.limitMode||'ENFORCE';watch(prepared.state);
       if(autoArmState==='AUTO_ARMED')send('AUTO_ARM:'+engine.day(now()),'EDGE paper trading auto-armed. Tap Stop on the control page to keep it off.');
       const action=prepared.result;
@@ -306,11 +315,13 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
       res.json({status:publicStatus(),state,history:{archivedTrades:state.archivedTrades||0,archivedPnl:state.archivedPnl||0},tierSummary:tierSummary(state,archived),advisor:{configured:!!advisor,model:advisor?.model||null,...advisorStatus},catalog:catalog.status()});}));
     app.post(base+'/resolve',guard(async(req,res)=>{
       if(req.body?.confirmSandbox!==true)return res.status(400).json({error:'SANDBOX_CONFIRMATION_REQUIRED'});
+      lastIdleSnapshot=null;
       const updated=await store.mutate(s=>engine.resolveTrade(s,req.body||{},now()));
       const t=updated.state.trades[req.body.tradeId];res.json({mode:'SANDBOX',tradeId:t.id,closedAt:t.closedAt,netPnl:t.netPnl,pnlBasis:t.pnlBasis,liveOrdersSupported:false});
     }));
     app.post(base+'/policy',guard(async(req,res)=>{
       if(req.body?.confirmSandbox!==true)return res.status(400).json({error:'SANDBOX_CONFIRMATION_REQUIRED'});
+      lastIdleSnapshot=null;
       const updated=await store.mutate(s=>engine.configurePolicy(s,req.body||{},now()));
       const p=updated.state.policy;
       // The signal engine sizes with these limits: tell it now, before the response, so no approval outlives the change.
@@ -319,6 +330,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
     }));
     for(const [path,operation] of [['arm','ARM'],['stop','STOP'],['ack-halt','ACK_HALT']])app.post(base+'/'+path,guard(async(req,res)=>{
       if(req.body?.confirmSandbox!==true)return res.status(400).json({error:'SANDBOX_CONFIRMATION_REQUIRED'});
+      lastIdleSnapshot=null;
       if(operation==='ACK_HALT'&&!lastError&&(!lastTickAt||now()-Date.parse(lastTickAt)>10000)&&!running){
         await tick(true).catch(()=>{});
       }
@@ -332,6 +344,7 @@ function createSandboxService({pool,ownerToken,getContext=()=>({}),env=process.e
         }
         return engine.control(s,operation,req.body.requestId,now());
       },{guardianSnapshot:monthlyEnabled&&['ARM','ACK_HALT'].includes(operation)});
+      lastIdleSnapshot={armed:!!updated.state.armed,flat:flat(updated.state)};
       res.json({mode:'SANDBOX',armed:updated.state.armed,killed:updated.state.killed,liveOrdersSupported:false});
     }));
   }

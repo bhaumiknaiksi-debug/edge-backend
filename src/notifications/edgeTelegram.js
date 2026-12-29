@@ -148,11 +148,27 @@ function buildTelegram({pool,env = process.env,getMarketPhase,isTradingDay = () 
     } finally {ticking=false;}
     return status();
   }
+  let lastBgTickAt = 0;
+  function shouldRunBgTick(t) {
+    if (!lastBgTickAt || pending !== null || alerts.length > 0) return true;
+    if (getMarketPhase() !== 'CLOSED') return true;
+    const ist = new Date(t + 19800000);
+    const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    if (isTradingDay(t) && ((mins >= 525 && mins <= 585) || (mins >= 925 && mins <= 1000))) return true;
+    return t - lastBgTickAt >= 30 * 60000;
+  }
   function start() {
     if (config.reason || timer) return;
     stopped = false;
-    timer = setInterval(()=>{void tick().then(()=>{if(alerts.length)void drainAlerts();});},5000);
+    const bgRun = () => {
+      const t = now();
+      if (!shouldRunBgTick(t)) return;
+      lastBgTickAt = t;
+      void tick().then(()=>{if(alerts.length)void drainAlerts();});
+    };
+    timer = setInterval(bgRun,5000);
     timer.unref?.();
+    lastBgTickAt = now();
     void tick();
   }
   function stop() {stopped=true; pending=null; if(timer)clearInterval(timer); timer=null;}

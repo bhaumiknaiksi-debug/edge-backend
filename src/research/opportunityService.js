@@ -13,15 +13,16 @@ const {createTimingLab,candidateQuotes,measureEvent,VERSION:LAB_VERSION}=require
 const {fetchIndex1mResearch}=require('../data/marketContext');
 // Quick-exit backfill budget per pass: distinct contract-day candle fetches and records written.
 const QUICK_FETCHES=10,QUICK_WRITES=60,QUICK_WAIT_MS=32*60000;
-function createOpportunityResearch({pool,store,ownerToken,token,enabled=true,dependencies={}}){
+function createOpportunityResearch({pool,store,ownerToken,token,enabled=true,quotaMonitor=null,dependencies={}}){
  const now=dependencies.now||Date.now,load=dependencies.load||((previous,options)=>loadOpportunitySource(pool,previous,options)),harvest=dependencies.harvest||harvestOutcome;
+ const qMon=quotaMonitor||dependencies.quotaMonitor||null;
  const triggeredEnabled=(dependencies.env||process.env).EDGE_TRIGGERED_EXIT_V2_ENABLED==='true';
  const timingLabEnabled=(dependencies.env||process.env).EDGE_TIMING_LAB_ENABLED==='true';
  const independentEnabled=(dependencies.env||process.env).EDGE_IMPULSE_REAPER_ENABLED==='true';
  const autopilotEnabled=(dependencies.env||process.env).EDGE_AUTOPILOT_PAPER_ENABLED==='true';
  const lab=createTimingLab({independentEnabled}),fetchOneMinute=dependencies.fetchIndex1m||fetchIndex1mResearch;
  const fetchCandles=dependencies.fetchCandles||((leg,snapshot)=>fetchLegCandles(snapshot,leg,token));
- let timer=null,running=false,quickRunning=false,v2Running=false,labRunning=false,labHarvestRunning=false,recording=false,stopped=false,cache=null,cacheAt=0,pending=null;
+ let timer=null,running=false,quickRunning=false,v2Running=false,labRunning=false,labHarvestRunning=false,recording=false,stopped=false,cache=null,cacheAt=0,cacheDirty=true,pending=null;
  let autopilotBatch=null;
  const autopilotSnapshot=()=>autopilotBatch?structuredClone(autopilotBatch):null;
  const status={enabled:!!enabled,lastRecordedAt:null,recordingError:null,lastHarvestAt:null,harvestError:null,lastProcessed:0,
@@ -33,15 +34,23 @@ function createOpportunityResearch({pool,store,ownerToken,token,enabled=true,dep
   // full / payloadRowsFetched / payloadBytesFetched count completed downloads, including loads that later failed.
   sourceReads:{total:0,failed:0,full:0,gapRecoveries:0,payloadRowsFetched:0,payloadBytesFetched:0,lastReadAt:null,lastReadMode:null,lastRecordsFetched:0,lastFullReadAt:null,lastError:null}};
  function counted({kind,rows,bytes}){const r=status.sourceReads;r.payloadRowsFetched+=rows;r.payloadBytesFetched+=bytes;
+  qMon?.recordDbQuery?.({readBytes:bytes});
   if(kind==='FULL'){r.full++;r.lastFullReadAt=new Date(now()).toISOString();}}
- function invalidate(){cacheAt=0;}
- async function source(fresh=false){if(!fresh&&cache&&now()-cacheAt<30000)return cache;if(!pending)pending=load(cache,{onFetch:counted}).then(x=>{cache=x;cacheAt=now();
-  const r=status.sourceReads,mode=x?.source?.readMode||(x?.source?.incrementalRead?'INCREMENTAL':'FULL');
-  r.total++;r.lastReadAt=new Date(now()).toISOString();r.lastReadMode=mode;r.lastRecordsFetched=x?.source?.recordsFetched??0;r.lastError=null;
-  if(mode==='GAP_RECOVERY')r.gapRecoveries++;
-  return x;},e=>{status.sourceReads.failed++;status.sourceReads.lastError=/^[A-Z_]{3,80}$/.test(e?.message||'')?e.message:'SOURCE_READ_FAILED';throw e;}).finally(()=>{pending=null;});return pending;}
+ function invalidate(){cacheAt=0;cacheDirty=true;}
+ function isQuietHours(ts){
+  const ist=new Date(ts+19800000),day=ist.getUTCDay(),mins=ist.getUTCHours()*60+ist.getUTCMinutes();
+  return day===0||day===6||mins<540||mins>1140; // weekend or outside 09:00-19:00 IST harvest window
+ }
+ async function source(fresh=false){
+  const ttlMs=!cacheDirty&&isQuietHours(now())?15*60000:30000;
+  if(!fresh&&cache&&now()-cacheAt<ttlMs)return cache;
+  if(!pending)pending=load(cache,{onFetch:counted}).then(x=>{cache=x;cacheAt=now();cacheDirty=false;
+   const r=status.sourceReads,mode=x?.source?.readMode||(x?.source?.incrementalRead?'INCREMENTAL':'FULL');
+   r.total++;r.lastReadAt=new Date(now()).toISOString();r.lastReadMode=mode;r.lastRecordsFetched=x?.source?.recordsFetched??0;r.lastError=null;
+   if(mode==='GAP_RECOVERY')r.gapRecoveries++;
+   return x;},e=>{qMon?.recordDbError?.(e);status.sourceReads.failed++;status.sourceReads.lastError=/^[A-Z_]{3,80}$/.test(e?.message||'')?e.message:'SOURCE_READ_FAILED';throw e;}).finally(()=>{pending=null;});return pending;}
  async function observe(analysis,options){
-  if(!enabled||!pool||recording||stopped)return;recording=true;
+  if(!enabled||!pool||recording||stopped||qMon?.shouldConserve?.())return;recording=true;
   try{const row=buildObservation(analysis,options);if(!row)return;if(await store.append(row)===false)throw Error();status.lastRecordedAt=row.observedAt;status.recordingError=null;invalidate();}
   catch(_){status.recordingError='CANDIDATE_RECORDING_UNAVAILABLE';}finally{recording=false;}
  }
@@ -244,9 +253,13 @@ function createOpportunityResearch({pool,store,ownerToken,token,enabled=true,dep
   finally{labHarvestRunning=false;}
   return {...statusOut,running:false};
  }
- let cycleFailures=0,nextCycleAt=0;
+ let cycleFailures=0,nextCycleAt=0,lastQuietCheckAt=0;
  const cycle=async()=>{
-  if(now()<nextCycleAt)return;
+  const t=now();
+  if(t<nextCycleAt)return;
+  if(qMon?.shouldConserve?.()){status.harvestError='QUOTA_CONSERVATION_MODE';return;}
+  if(!cacheDirty&&isQuietHours(t)&&t-lastQuietCheckAt<15*60000)return;
+  lastQuietCheckAt=t;
   const failsBefore=status.sourceReads.failed;
   await run();
   if(status.sourceReads.failed>failsBefore){

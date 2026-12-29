@@ -70,4 +70,15 @@ function createDatabase(env = process.env) {
   return pool;
 }
 
-module.exports = { createDatabase, isTransientDbError, withDbRetry, pingDatabase, ensureRuntimeIndexes };
+async function queryDatabaseSize(pool) {
+  if (!pool || typeof pool.query !== 'function') return null;
+  try {
+    const res = await pool.query('SELECT pg_database_size(current_database())::bigint AS bytes');
+    const bytes = Number(res?.rows?.[0]?.bytes);
+    return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+module.exports = { createDatabase, isTransientDbError, withDbRetry, pingDatabase, ensureRuntimeIndexes, queryDatabaseSize };

@@ -11,6 +11,8 @@ assert.equal(wanted('market',at('2026-10-28T08:20:00+05:30')),false);
 assert.equal(wanted('market',at('2026-10-28T08:30:00+05:30')),true);
 assert.equal(wanted('market',at('2026-10-28T16:29:00+05:30')),true);
 assert.equal(wanted('market',at('2026-10-28T16:30:00+05:30')),false);
+assert.equal(wanted('market',at('2026-11-24T10:00:00+05:30')),false,'2026 weekday NSE holiday skipped');
+assert.equal(wanted('market',at('2027-01-26T10:00:00+05:30')),false,'2027 Republic Day NSE holiday skipped');
 assert.equal(wanted('always',at('2026-11-01T03:00:00+05:30')),true);
 assert.equal(wanted('off',at('2026-10-28T10:00:00+05:30')),false);
 

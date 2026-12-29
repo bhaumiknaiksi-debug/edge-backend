@@ -1,0 +1,22 @@
+[Unit]
+Description=EDGE 2.0 Zero-Cost Always-On Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=edge
+WorkingDirectory=/opt/edge-backend
+EnvironmentFile=/opt/edge-backend/.env
+ExecStart=/usr/bin/node /opt/edge-backend/src/server.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

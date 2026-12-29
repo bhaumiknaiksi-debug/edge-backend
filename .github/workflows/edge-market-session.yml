@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
 
           echo "Waking EDGE backend..."
-          curl --fail --silent --show-error --max-time 90 --retry 2 --retry-delay 5 "$EDGE_URL/" | tee /tmp/edge-status.json
+          curl --fail --silent --show-error --max-time 90 --retry 2 --retry-delay 5 "$EDGE_URL/healthz" | tee /tmp/edge-status.json
 
           # Verify PostgreSQL before asserting health so a recovered database can
           # clear an earlier failed readback. GET performs no database writes.

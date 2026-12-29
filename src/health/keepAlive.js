@@ -4,6 +4,8 @@
 // already asleep; something external (opening the app, a scheduled job) must do that once.
 // Read-only GET of a cheap status route. Never touches trading, evidence or execution endpoints.
 
+const { DEFAULT_NSE_HOLIDAYS, istDateString } = require('./marketClock');
+
 const MODES=['off','market','weekdays','always'];
 // 'always' uses about 744 of Render's 750 free monthly hours, so this must be the workspace's only free service.
 const DEFAULT_MODE='always';
@@ -11,13 +13,14 @@ const PATH='/api/v1/market/status';
 const INTERVAL_MS=9*60000; // comfortably inside a 15-minute idle window
 
 function istParts(t){const d=new Date(t+19800000);return {weekday:d.getUTCDay(),minutes:d.getUTCHours()*60+d.getUTCMinutes()};}
-// Whether this moment should be kept awake. 'market' = Mon-Fri 08:30-16:30 IST, 'weekdays' = all of Mon-Fri IST.
+// Whether this moment should be kept awake. 'market' = trading-day Mon-Fri 08:30-16:30 IST, 'weekdays' = all of Mon-Fri IST.
 function wanted(mode,t){
   if(mode==='always')return true;
   if(mode==='off')return false;
   const {weekday,minutes}=istParts(t),weekdayIST=weekday>=1&&weekday<=5;
   if(mode==='weekdays')return weekdayIST;
-  return weekdayIST&&minutes>=510&&minutes<990;
+  if(!weekdayIST||DEFAULT_NSE_HOLIDAYS.has(istDateString(new Date(t))))return false;
+  return minutes>=510&&minutes<990;
 }
 function resolveUrl(env){
   const raw=String(env.EDGE_PUBLIC_URL||env.RENDER_EXTERNAL_URL||'').trim().replace(/\/+$/,'');

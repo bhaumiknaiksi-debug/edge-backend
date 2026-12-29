@@ -132,12 +132,15 @@ function report(event) {
     contracts:event.contracts.map(({samples,...c})=>({...c,sampleCount:samples.length,latestSample:samples.at(-1)||null}))};
 }
 function createShadowEvents({pool,enabled=false}) {
-  let ready=null;
+  let ready=null, closedIdle=false;
   async function init(){if(!ready)ready=pool.query(SCHEMA).catch(e=>{ready=null;throw e;});await ready;}
   return {
     async observe(input){
       if(!enabled)return {enabled:false};
       if(!pool)return {enabled:true,status:'DATABASE_UNAVAILABLE',executionAllowed:false};
+      const isClosed=input?.marketPhase==='CLOSED';
+      if(!isClosed)closedIdle=false;
+      else if(closedIdle&&ready)return {enabled:true,version:VERSION,status:'CLOSED_IDLE',events:[],executionAllowed:false};
       await init();const client=await pool.connect();
       try {
         await client.query('BEGIN');
@@ -149,8 +152,9 @@ function createShadowEvents({pool,enabled=false}) {
         for(const event of result.events)await client.query('INSERT INTO edge_shadow_events_v1(id,detected_at,complete,payload) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(id) DO UPDATE SET complete=EXCLUDED.complete,payload=EXCLUDED.payload',[event.id,event.detectedAt,event.complete,JSON.stringify(event)]);
         await client.query("UPDATE edge_shadow_cursor_v1 SET payload=$1::jsonb WHERE id='nifty'",[JSON.stringify(result.cursor)]);
         await client.query('COMMIT');
+        closedIdle=isClosed&&!result.events.some(e=>!e.complete);
         return {enabled:true,version:VERSION,status:'RECORDED',events:result.events.map(report),executionAllowed:false};
-      } catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+      } catch(e){closedIdle=false;await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
     },
     async recent(){
       if(!enabled)return {enabled:false,events:[]};

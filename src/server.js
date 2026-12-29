@@ -26,7 +26,7 @@ const { buildVolatilityContext } = require('./engine/volatilityEngine');
 const { evidenceKey } = require('./evidence/evidenceEngine');
 const { buildRuleSpec } = require('./evidence/signalRecording');
 const { createDecisionRecorder } = require('./evidence/decisionRecorder');
-const { createDatabase, pingDatabase, withDbRetry, ensureRuntimeIndexes } = require('./storage/database');
+const { createDatabase, pingDatabase, withDbRetry, ensureRuntimeIndexes, queryDatabaseSize } = require('./storage/database');
 const { createShadowEvents, quotesFromChain } = require('./evidence/shadowEvents');
 const { createPostgresEvidenceStore } = require('./evidence/postgresEvidenceStore');
 const { createLedger } = require('./trading/ledger');
@@ -44,6 +44,7 @@ const { createSandboxService } = require('./execution/sandboxService');
 const { createSandboxStore } = require('./execution/sandboxStore');
 const { createOwnerLimits } = require('./execution/ownerLimits');
 const { createKeepAlive } = require('./health/keepAlive');
+const { createFreeTierQuotaMonitor } = require('./health/freeTierQuota');
 const { createOpportunityResearch } = require('./research/opportunityService');
 const { dashboardAvailability, isLiveDataFresh } = require('./health/marketFreshness');
 const { nextMarketOpenIST } = require('./health/marketClock');
@@ -59,7 +60,11 @@ const app = express();
 app.use(express.json());
 const edgeWebPush = buildWebPush(process.env,{stillApproved:result=>ownerLimits.servable(result)});
 const dataPool = createDatabase();
-const edgeTelegram = buildTelegram({pool:dataPool,getMarketPhase,isTradingDay,getCurrentResult:()=>ownerLimits.approvedOnly(lastResult)});
+let edgeTelegram = null;
+const freeTierQuota = createFreeTierQuotaMonitor({
+  onWarning: w => edgeTelegram?.alert?.('QUOTA:' + w.key + ':' + w.month, 'EDGE free-tier ' + w.level + ': ' + w.detail + '.')
+});
+edgeTelegram = buildTelegram({pool:dataPool,getMarketPhase,isTradingDay,getCurrentResult:()=>ownerLimits.approvedOnly(lastResult)});
 // One set of limits: the owner's saved sandbox policy, read straight from the database (not via the sandbox worker).
 // A change invalidates cached and in-flight approvals through the same epoch as ledger changes.
 const invalidateApprovals = () => { ledgerEpoch++; lastResult = null; lastFetchTime = 0; };
@@ -149,7 +154,7 @@ const history = [];
 const EVIDENCE_LIMIT = Math.max(50,Math.min(2000,Number.parseInt(process.env.EDGE_EVIDENCE_MEMORY_LIMIT||'250',10)||250));
 const LIGHTWEIGHT_EVIDENCE = process.env.EDGE_EVIDENCE_MODE === 'lightweight';
 const localEvidenceStore = createEvidenceStore({ limit: EVIDENCE_LIMIT });
-const evidenceStore = dataPool ? createPostgresEvidenceStore({pool:dataPool,limit:EVIDENCE_LIMIT}) : localEvidenceStore;
+const evidenceStore = dataPool ? createPostgresEvidenceStore({pool:dataPool,limit:EVIDENCE_LIMIT,quotaMonitor:freeTierQuota}) : localEvidenceStore;
 const evidenceSnapshots = dataPool ? [] : localEvidenceStore.load();
 let evidenceInitialized = false;
 const evidenceArchive = createEvidenceArchive();
@@ -164,7 +169,7 @@ const decisionRecorder = createDecisionRecorder({
 const outcomeHarvester = createOutcomeHarvester({ store: evidenceStore, snapshots: evidenceSnapshots, token: UPSTOX_TOKEN });
 const researchCandidateHarvester = createResearchCandidateHarvester({ store: evidenceStore, snapshots: evidenceSnapshots, token: UPSTOX_TOKEN });
 const opportunityResearch = createOpportunityResearch({pool:dataPool,store:evidenceStore,ownerToken:process.env.EDGE_PUSH_OWNER_TOKEN,
-  token:UPSTOX_TOKEN,enabled:process.env.EDGE_OPPORTUNITY_REPORTS_ENABLED==='true'});
+  token:UPSTOX_TOKEN,enabled:process.env.EDGE_OPPORTUNITY_REPORTS_ENABLED==='true',quotaMonitor:freeTierQuota});
 opportunityResearch.routes(app);
 
 // --- Market hours ---
@@ -206,6 +211,7 @@ function getNextOpenIST() {
 
 // --- Upstox: get nearest expiry ---
 function fetchUpstoxExpiries() {
+  freeTierQuota.recordUpstoxCall();
   return new Promise((resolve, reject) => {
     const url = new URL('https://api.upstox.com/v2/option/contract');
     url.searchParams.set('instrument_key', 'NSE_INDEX|Nifty 50');
@@ -239,6 +245,7 @@ function fetchUpstoxExpiries() {
 
 // --- Upstox: fetch option chain ---
 function fetchUpstoxChain(expiryDate) {
+  freeTierQuota.recordUpstoxCall();
   return new Promise((resolve, reject) => {
     const url = new URL('https://api.upstox.com/v2/option/chain');
     url.searchParams.set('instrument_key', 'NSE_INDEX|Nifty 50');
@@ -1077,18 +1084,42 @@ function analyse(chain, expiryDate, marketContext = null) {
 // --- Polling loop ---
 let pollTimer = null;
 let backoffMs = 30000;
+let expiryCache = { expiries: null, day: null, at: 0 };
+let lastDbSizeSampleAt = 0;
+
+async function getExpiriesCached() {
+  const nowMs = Date.now();
+  const istDay = new Date(nowMs + 19800000).toISOString().slice(0, 10);
+  if (expiryCache.expiries && expiryCache.day === istDay && nowMs - expiryCache.at < 15 * 60000) {
+    return expiryCache.expiries;
+  }
+  const expiries = await fetchUpstoxExpiries();
+  if (expiries && expiries.length) {
+    expiryCache = { expiries, day: istDay, at: nowMs };
+  }
+  return expiries;
+}
 
 async function poll() {
   try {
+    freeTierQuota.recordHeartbeat();
     const phase = getMarketPhase();
     // Skip polling when closed ONLY if we already have data (startup fetch always runs once)
     if (phase === 'CLOSED' && lastResult !== null) {
-      try { await shadowEvents.observe({now:Date.now(),marketPhase:phase}); } catch (_) { console.error('[shadow events] observation unavailable'); }
-      backoffMs = 60000;
-      pollTimer = setTimeout(poll, backoffMs);
+      let shStatus = null;
+      try {
+        const sh = await shadowEvents.observe({now:Date.now(),marketPhase:phase});
+        shStatus = sh?.status || null;
+      } catch (_) { console.error('[shadow events] observation unavailable'); }
+      backoffMs = shStatus === 'CLOSED_IDLE' ? 180000 : 60000;
+      if (!shuttingDown) pollTimer = setTimeout(poll, backoffMs);
       return;
     }
-    const expiries = await fetchUpstoxExpiries();
+    if (dataPool && Date.now() - lastDbSizeSampleAt > 6 * 3600000) {
+      lastDbSizeSampleAt = Date.now();
+      void queryDatabaseSize(dataPool).then(b => { if (b !== null) freeTierQuota.recordDbSize(b); });
+    }
+    const expiries = await getExpiriesCached();
     if (!expiries.length) throw new Error('No expiries returned');
     console.log('[upstox] expiries returned:', JSON.stringify(expiries.slice(0, 3)));
     const nearestExpiry = expiries[0];
@@ -1266,6 +1297,11 @@ app.get('/healthz', (req, res) => {
 
 app.get('/readyz', async (req, res) => {
   const db = dataPool ? await pingDatabase(dataPool) : { configured: false, ok: false };
+  if (db.configured) {
+    if (db.ok) freeTierQuota.recordDbQuery({ readBytes: 64 });
+    else freeTierQuota.recordDbError({ code: db.errorCode });
+  }
+  const qt = freeTierQuota.status();
   const ready = !shuttingDown && evidenceInitialized && (!dataPool || db.ok === true);
   res.status(ready ? 200 : 503).json({
     ok: ready,
@@ -1274,6 +1310,14 @@ app.get('/readyz', async (req, res) => {
     marketOpen: isTradingDay(Date.now()) && getMarketPhase() === 'OPEN',
     evidenceInitialized,
     postgres: db,
+    freeTier: {
+      mode: qt.mode,
+      conserving: qt.conserving,
+      neonCuHoursPct: qt.neon.cuHoursPct,
+      neonEgressPct: qt.neon.egressPct,
+      neonStorageMb: qt.neon.databaseSizeMb,
+      likelySuspended: qt.neon.likelySuspended
+    },
     upstoxConfigured: Boolean(UPSTOX_TOKEN),
     tokenExpired,
     lastFetch: lastFetchTime,
@@ -1282,6 +1326,12 @@ app.get('/readyz', async (req, res) => {
     uptimeSec: Math.round(process.uptime()),
     serverTime: new Date().toISOString()
   });
+});
+
+app.get('/api/v1/system/quota', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  freeTierQuota.recordHeartbeat();
+  res.json({ status: 'ok', freeTier: freeTierQuota.status() });
 });
 
 const dataHandler = (req, res) => {
@@ -1419,6 +1469,8 @@ async function restoreEvidenceArchive() {
     }
     const merged=await withDbRetry(() => evidenceStore.load());
     evidenceSnapshots.splice(0,evidenceSnapshots.length,...merged);
+    const dbBytes = await queryDatabaseSize(dataPool);
+    if (dbBytes !== null) freeTierQuota.recordDbSize(dbBytes);
     console.log('[evidence postgres] restored',merged.length,'records');
     return;
   }
